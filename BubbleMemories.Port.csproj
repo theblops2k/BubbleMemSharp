@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- WinExe: sin ventana de consola con doble clic. Con argumentos de desarrollo, Program.cs se engancha a la consola padre (LogError.AdjuntarConsola). -->
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>BubbleMemories.Port</AssemblyName>
+    <!-- Icono del ejecutable (Icono\dragon.ico). Condicional: mientras no exista, compila sin icono. -->
+    <ApplicationIcon Condition="Exists('Icono\dragon.ico')">Icono\dragon.ico</ApplicationIcon>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>BubbleMemories.Port</RootNamespace>
+    <!-- WinForms solo para el aviso / OpenFileDialog de la ROM (Arranque.cs). Misma carpeta de salida que con net8.0 (Files\, Roms\ y el .cfg siguen ahi). -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>bin\$(Configuration)\net8.0\</OutputPath>
+  </PropertyGroup>
+
+  <!-- Sin los using globales de WinForms / Drawing (chocan con Color, Image, Rectangle... de Raylib). -->
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <!-- Roms\ junto al ejecutable: se copian del juego de ROMs de MAME del proyecto (bubblem.zip y la EEPROM guardada). -->
+  <ItemGroup>
+    <None Include="..\Original\roms\bubblem.zip" Link="Roms\bubblem.zip" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\Original\roms\bubblem.zip')" />
+    <None Include="..\Original\nvram\bubblem\eeprom" Link="Roms\eeprom" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\Original\nvram\bubblem\eeprom')" />
+  </ItemGroup>
+
+  <!-- Audio (solo -ventana, Audio.cs): nucleo del 68000 de sonido, ES5505, ES5510 (host), DUART y MB87078 en Port/Sonido/Nucleo (se compila por el glob por defecto). -->
+
+  <ItemGroup>
+    <PackageReference Include="Raylib-cs" Version="8.1.0" />
+  </ItemGroup>
+
+</Project>
