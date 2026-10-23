@@ -1,4 +1,4 @@
-# BubbleMemoriesSharp: Bubble Memories en C#
+# BubbleMemSharp: Bubble Memories en C#
 
 Port de *Bubble Memories: The Story of Bubble Bobble III* (1996, Taito) a C# con raylib, derivado de MAME (Taito F3), con adaptación para 4 jugadores. Solo Windows.
 
