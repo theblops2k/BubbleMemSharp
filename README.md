@@ -21,6 +21,11 @@ Si te gustan los juegos de TAITO, conseguilos en:
 2. Si no, busca `Roms\bubblem.zip` . Si no lo encuentra, muestra la pantalla "ROM no encontrada" con "Elegir archivo" para buscar tu copia.
 3. Con la ROM, el programa extrae los datos necesarios a la carpeta `Files\` junto al ejecutable. Los archivos de audio se generan al iniciar la primera vez.
 
+## Gráficos
+Soporte para Pantalla Original, FullScreen o Widescreen
+Agregado además filtros gráficos para mejorar la experiencia
+Mejoras al iniciar el juego, foco automático mejorado.
+
 ## Juego en red (Net play)
 
 Juego en red en LAN por UDP, con sincronización lockstep: cada jugador envía sus controles y el juego avanza cuando llegan los de todos. El retardo de entrada se configura de 0 a 4 cuadros.
@@ -143,7 +148,7 @@ Si el juego se cierra por un error, se escribe `log_error.cfg` junto al ejecutab
 - Port de Bubble Memories (Taito F3) a C#/.NET que usa un arreglo de memoria con las mismas direcciones del original, validado pasada por pasada contra MAME.
 - Extracción automática de los datos del juego desde `bubblem.zip` a `Files\`, con ventana de progreso y búsqueda de la ROM.
 - Ventana centrada, pantalla completa (original / widescreen) y escalado entero con interpolación de sprites y fondo.
-- Audio: pistas pre-renderizadas desde la emulación de la placa de sonido (68000, ES5505, ES5510, DUART, MB87078), con volumen separado para música y efectos.
+- Audio: motor completo desde 0 nativo.
 - Controles de teclado (hasta 4 jugadores) y joystick, configurables en `controllers.cfg`, con menú de opciones (TAB).
 - Interfaz adaptada para 4 jugadores (modo FourPlayers).
 - Registro de errores (`log_error.cfg`).
