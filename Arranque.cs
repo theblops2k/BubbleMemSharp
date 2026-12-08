@@ -12,8 +12,8 @@ public sealed record DatosJuego(byte[] Programa, byte[] Sprites, byte[] Tiles, b
 /// 1. Files\ junto al ejecutable con todos los .bin y version.txt correcto (formato + SHA-256): se usa y NO se busca la ROM.
 /// 2. Si no: ROM en Roms\ (Windows no distingue ROMS / Roms): bubblem.zip (set de MAME) o archivos sueltos (e21-*.rom y/o bubblem_maincpu.bin).
 /// 3. Si no: pantalla "ROM no encontrada" de ProgresoWav (raylib) con Elegir archivo (OpenFileDialog) y Salir.
-/// 4. Con la ROM se escriben los .bin y version.txt en Files\. Los WAV (Files\audio\efectos y Files\audio\musica) los genera
-///    Prerender.Asegurar en segundo plano desde Audio.IniciarWav, con los datos de Files (ya no hace falta la ROM).
+/// 4. Con la ROM se escriben los .bin y version.txt en Files\ (barra por bytes reales). No hay WAV: el audio nativo (Audio\Nativo)
+///    renderiza en vivo desde Files\.
 /// 5. Sin ROM ni Files\: pantalla de aviso (sin MessageBox) y el juego no arranca.</summary>
 public static class Arranque
 {
@@ -36,22 +36,22 @@ public static class Arranque
         {
             string? fuente = BuscarRom() ?? PedirRom();
             if (fuente == null) { Console.WriteLine("datos: sin ROM original (bubblem.zip): el juego no arranca"); ProgresoWav.Cerrar(); return null; }
-            // Desde aca (ya elegida la ROM) la ventana "Preparando el juego" (ProgresoWav) queda abierta hasta que terminen Files\ y los WAV;
+            // Desde aca (ya elegida la ROM) la ventana "Preparando el juego" (ProgresoWav) queda abierta hasta que termine Files\;
             // la cierra Ventana.Correr antes de abrir el juego. Cancelar (con confirmacion en pantalla) no arranca.
             Exception? malo = null;
             ProgresoWav.Fase = ProgresoWav.Etapa.Leyendo;
             var t = Task.Run<DatosJuego?>(() =>
             {
                 DatosJuego r;
-                // Total de la barra: solo los archivos de Files\ (00127: sin WAV; el audio nativo renderiza en vivo)
-                Action<byte[]> conPrograma = _ => ProgresoWav.Sumar(Partes.Length);
-                try { r = LeerRom(fuente, conPrograma); }
+                // Total de la barra: bytes reales de Files\ + version.txt (lo suma Guardar; sin WAV, 00128)
+                try { r = LeerRom(fuente); }
                 catch (Exception e) { malo = e; return null; }
                 try { Guardar(r); Console.WriteLine($"datos: generados en {Files} desde {fuente}"); }
                 catch (Exception e)
                 {
                     Console.WriteLine("Files: no se pudo escribir en la carpeta Files (" + e.Message + "); el juego arranca igual leyendo la ROM, pero la proxima vez volvera a extraerla");
-                    ProgresoWav.Avanzar(Math.Max(0, Partes.Length - _escritos));      // la barra no queda trabada
+                    ProgresoWav.Avanzar(Math.Max(0, _pendientes), Math.Max(0, Partes.Length - _escritos));      // la barra no queda trabada
+                    ProgresoWav.Fase = ProgresoWav.Etapa.Listo;
                     ProgresoWav.Aviso("No se pudo guardar la carpeta Files (" + MotivoEscritura(e) + "). El juego arranca igual, pero la proxima vez volvera a leer la ROM.");
                 }
                 return r;
@@ -122,16 +122,33 @@ public static class Arranque
     }
 
     static int _escritos;      // archivos de Files\ ya escritos (solo para completar la barra si Guardar falla)
+    static long _pendientes;   // bytes de la barra aun no avanzados (idem)
 
     static void Guardar(DatosJuego d)
     {
         Directory.CreateDirectory(Files);
         if (File.Exists(Version)) File.Delete(Version);              // version.txt va ultimo: si algo falla, la proxima vez se regenera
         var b = Partes.Select(p => p.Parte(d)).ToArray();
-        _escritos = 0; ProgresoWav.Fase = ProgresoWav.Etapa.Graficos;
-        for (int i = 0; i < Partes.Length; i++) { File.WriteAllBytes(Path.Combine(Files, Partes[i].Arch), b[i]); _escritos++; ProgresoWav.Avanzar(); }
+        _escritos = 0; _pendientes = b.Sum(x => (long)x.Length) + 1;
+        ProgresoWav.Sumar(_pendientes, Partes.Length);              // total = bytes de los .bin + 1 (version.txt)
+        ProgresoWav.Fase = ProgresoWav.Etapa.Copiando;
+        for (int i = 0; i < Partes.Length; i++)
+        {
+            File.WriteAllBytes(Path.Combine(Files, Partes[i].Arch), b[i]);
+            _escritos++; _pendientes -= b[i].Length; ProgresoWav.Avanzar(b[i].Length, 1);
+            Traza(Partes[i].Arch, b[i].Length);
+        }
         ProgresoWav.Fase = ProgresoWav.Etapa.Verificando;
         File.WriteAllText(Version, $"{Formato}{Environment.NewLine}sha256 {Hash(b)}{Environment.NewLine}rom {Convert.ToHexString(SHA256.HashData(d.Programa))}{Environment.NewLine}");
+        _pendientes = 0; ProgresoWav.Avanzar(1); ProgresoWav.Fase = ProgresoWav.Etapa.Listo;
+        Traza("version.txt", 1);
+    }
+
+    /// <summary>BM_LOG_BARRA=1: una linea por paso de la barra (consola), para verificar la secuencia 0..100.</summary>
+    static void Traza(string arch, long bytes)
+    {
+        if (Environment.GetEnvironmentVariable("BM_LOG_BARRA") != "1") return;
+        Console.WriteLine($"barra: {arch} +{bytes} B -> {ProgresoWav.Fraccion * 100:0.00}% etapa={ProgresoWav.Fase}");
     }
 
     static string Hash(byte[][] b)

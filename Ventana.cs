@@ -32,17 +32,14 @@ public static class Ventana
         g.PanelesLaterales = ancha; v.SpritesLaterales = ancha && g.CuatroJugadores;
         // Audio (solo ventana): placa de sonido emulada (Audio.cs). Si no se puede crear, el juego sigue sin sonido.
         AudioNativo? audio = null;
-        // WAV pre-renderizados (Filesudio junto al ejecutable; los que falten se renderizan en segundo plano): efectos y musica fija
-        // en buses propios sumados a la placa emulada, que sigue con lo dinamico y con lo que todavia no tenga WAV.
-        // Va ANTES de la ventana principal: si faltan WAV, IniciarWav usa ProgresoWav ("Extrayendo...", quiza ya abierta por Arranque);
-        // si el usuario la cierra, se cancela y no se abre el juego.
+        // Audio nativo (Audio\Nativo, 00128): render en vivo desde Files\, sin WAV. Va antes de la ventana principal.
         try
         {
             audio = new AudioNativo(g.M, datos) { VolumenEfectos = volumenEfectos, VolumenMusica = volumenMusica };   // 00127: SoundNative en vivo, sin WAV
             audio.Abrir();
         }
         catch (Exception e) { Console.WriteLine("audio desactivado: " + e.Message); audio?.Dispose(); audio = null; }
-        ProgresoWav.Cerrar();                            // fin de la generacion (Files\ y WAV): recien ahora la ventana del juego
+        ProgresoWav.Cerrar();                            // fin de la preparacion (Files\): recien ahora la ventana del juego
         Raylib.SetTraceLogLevel(TraceLogLevel.Warning);
         // ORIGINAL / NO + T: la ventana inicial ya nace con la franja: (Ancho + 2 * Franja) x escala de ancho
         Raylib.InitWindow((Video.Ancho + (franja ? 2 * Franja : 0)) * escala, Video.Alto * escala, showFps ? "Bubble Memories PC - 0 Fps" : "Bubble Memories PC");

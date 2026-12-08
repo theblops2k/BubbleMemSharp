@@ -6,7 +6,7 @@ using SNT = SoundNative.Test;
 namespace BubbleMemories.Port;
 
 /// <summary>
-/// Audio nativo (checkpoint 00127): el driver de sonido traducido a C# (port/sound-native/SoundNative) renderiza en vivo.
+/// Audio nativo (checkpoint 00127): el driver de sonido traducido a C# (copia en Audio/Nativo, 00128) renderiza en vivo.
 /// Sin 68000 emulado, sin WAV/FLAC, sin prerender. Datos leidos directo de Files\ (DatosJuego, Arranque.cs):
 /// sonido_prog.bin (programa de sonido), sonido_e21-03.bin / sonido_e21-04.bin (muestras ES5505) y programa.bin (cmds 0x21 de la CPU principal).
 /// Los comandos llegan por el anillo DPRAM del juego (C00000..C003FF, W(C00480) = indice * 2): cada paquete nuevo se reenvia en orden

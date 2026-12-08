@@ -5,37 +5,38 @@ using Raylib_cs;
 namespace BubbleMemories.Port;
 
 /// <summary>UNICA interfaz grafica (raylib) de todo lo previo al juego (--ventana): progreso de la extraccion y avisos/errores de ROM.
-/// - Progreso (Esperar): UNA barra con porcentaje para Files\ (Arranque.Preparar) y los WAV (Audio.IniciarWav), lista de etapas
-///   (Leyendo ROM, Extrayendo graficos, Verificando, Extrayendo audio), dragoncito y burbujas animados, tiempo transcurrido y restante.
+/// - Progreso (Esperar): UNA barra con porcentaje para la primera ejecucion (Arranque.Preparar): ROM -> Files\. Lista de etapas
+///   (Leyendo ROM, Copiando archivos a Files, Verificando archivos), dragoncito y burbujas animados, tiempo transcurrido y restante.
 ///   Cerrar la ventana (X / ESC) pide confirmacion dentro de la misma interfaz.
 /// - Pantallas (Pantalla): titulo, texto y botones (ROM faltante, ROM invalida, reintento). Sin MessageBox.
 /// - Aviso (Aviso): franja no bloqueante en la pantalla de progreso (p. ej. no se pudo escribir Files\).
-/// Total = archivos de Files\ (Arranque.Partes) + WAV por renderizar (Arranque lo estima con Prerender.Pendientes en cuanto lee el
-/// programa; Audio lo corrige con la cuenta real de Asegurar). Ventana.Correr la cierra (Cerrar) justo antes de abrir la ventana
+/// Total (00128, sin WAV: el audio nativo renderiza en vivo) = bytes reales de los .bin de Files\ + 1 (version.txt, verificacion).
+/// Mientras se lee la ROM la barra es indeterminada. Ventana.Correr la cierra (Cerrar) justo antes de abrir la ventana
 /// principal. Si no hay nada que extraer, nunca se abre. Solo ASCII en los textos (fuente por defecto de raylib).</summary>
 public static class ProgresoWav
 {
     const int W = 600, H = 440;
     static bool _abierta, _xPrev;
-    static int _total, _hechas, _fase;
+    static long _total, _hechas;                         // bytes (copia a Files\) + 1 (version.txt)
+    static int _fase, _archivos, _archivosHechos;
     static float _vis;                                   // fraccion mostrada (suavizada hacia hechas / total)
     static volatile string? _aviso;
     static readonly Stopwatch _reloj = new(), _relojAviso = new();
     public static bool Abierta => _abierta;
 
-    public enum Etapa { Leyendo = 0, Graficos = 1, Verificando = 2, Audio = 3 }
-    static readonly string[] Nombres = { "Leyendo ROM", "Extrayendo graficos", "Verificando archivos", "Extrayendo audio" };
+    public enum Etapa { Leyendo = 0, Copiando = 1, Verificando = 2, Listo = 3 }
+    static readonly string[] Nombres = { "Leyendo ROM", "Copiando archivos a Files", "Verificando archivos" };
     public enum Icono { Info, Aviso, Error }
 
     /// <summary>Etapa actual (la fijan Arranque y Audio; solo cambia la presentacion).</summary>
     public static Etapa Fase { get => (Etapa)Volatile.Read(ref _fase); set => Volatile.Write(ref _fase, (int)value); }
 
-    /// <summary>WAV que Arranque sumo al total como estimacion (Audio los reemplaza por la cuenta real).</summary>
-    public static int WavEstimados;
-    /// <summary>Suma (o resta) archivos al total de la barra.</summary>
-    public static void Sumar(int n) => Interlocked.Add(ref _total, n);
-    /// <summary>Archivos extraidos (Files\ o WAV).</summary>
-    public static void Avanzar(int n = 1) => Interlocked.Add(ref _hechas, n);
+    /// <summary>Suma al total de la barra: bytes a copiar y cantidad de archivos (texto "k de N archivos").</summary>
+    public static void Sumar(long bytes, int archivos) { Interlocked.Add(ref _archivos, archivos); Interlocked.Add(ref _total, bytes); }
+    /// <summary>Avance en bytes; archivos = archivos completos que representa.</summary>
+    public static void Avanzar(long bytes, int archivos = 0) { Interlocked.Add(ref _archivosHechos, archivos); Interlocked.Add(ref _hechas, bytes); }
+    /// <summary>Fraccion real (hechas/total); 0 si la barra es indeterminada.</summary>
+    public static double Fraccion { get { long t = Interlocked.Read(ref _total); return t > 0 ? Math.Min(1.0, Interlocked.Read(ref _hechas) / (double)t) : 0; } }
     /// <summary>Franja de aviso no bloqueante en la pantalla de progreso (texto sin rutas). null la quita.</summary>
     public static void Aviso(string? texto) => _aviso = texto;
     public static bool HayAviso => _aviso != null;
@@ -43,7 +44,7 @@ public static class ProgresoWav
     /// <summary>Vuelve la barra a cero (reintento tras un error al leer la ROM). La ventana, si esta abierta, sigue abierta.</summary>
     public static void Reiniciar()
     {
-        Volatile.Write(ref _total, 0); Volatile.Write(ref _hechas, 0); WavEstimados = 0; _reloj.Reset(); _vis = 0; Fase = Etapa.Leyendo; _aviso = null; _relojAviso.Reset();
+        Interlocked.Exchange(ref _total, 0); Interlocked.Exchange(ref _hechas, 0); _archivos = 0; _archivosHechos = 0; _reloj.Reset(); _vis = 0; Fase = Etapa.Leyendo; _aviso = null; _relojAviso.Reset();
     }
 
     static void Abrir()
@@ -117,7 +118,7 @@ public static class ProgresoWav
 
     // ---------------------------------------------------------------- progreso
     /// <summary>Tiempo restante por avance medio: transcurrido / hechas * restantes. Sin datos suficientes: "calculando...".</summary>
-    static string Restante(int hechas, int total)
+    static string Restante(long hechas, long total)
     {
         double t = _reloj.Elapsed.TotalSeconds;
         if (hechas <= 0 || t < 2) return "calculando...";
@@ -152,13 +153,20 @@ public static class ProgresoWav
             if (r == 0) confirmando = false;
             else if (r == 1) { CerrarYa(); return false; }
         }
+        // Termino: la barra muestra 100% (no queda en un valor intermedio por el suavizado) un instante antes de seguir.
+        if (Fraccion >= 1.0)
+        {
+            _vis = 1f;
+            var fin = Stopwatch.StartNew();
+            while (fin.ElapsedMilliseconds < 300) { Raylib.BeginDrawing(); Raylib.ClearBackground(Fondo); Cabecera("Preparando el juego"); DibujarProgreso(); Raylib.EndDrawing(); }
+        }
         return true;
     }
 
     static void DibujarProgreso()
     {
         double t = Raylib.GetTime();
-        int total = Volatile.Read(ref _total), hechas = Volatile.Read(ref _hechas), fase = Volatile.Read(ref _fase);
+        long total = Interlocked.Read(ref _total), hechas = Interlocked.Read(ref _hechas); int fase = Volatile.Read(ref _fase);
         bool det = total > 0;
         float obj = det ? Math.Min(hechas, total) / (float)total : 0f;
         if (obj < _vis) _vis = obj; else _vis += (obj - _vis) * Math.Min(1f, Raylib.GetFrameTime() * 8f);   // suave hacia adelante
@@ -194,7 +202,8 @@ public static class ProgresoWav
         // porcentaje grande a la derecha
         string ps = det ? pct + "%" : "--";
         Raylib.DrawText(ps, W - 24 - Raylib.MeasureText(ps, 60), 112, 60, Color.White);
-        string cnt = det ? $"{Math.Min(hechas, total)} de {total} archivos" : "preparando" + puntos;
+        string cnt = det ? $"{Volatile.Read(ref _archivosHechos)} de {Volatile.Read(ref _archivos)} archivos ({Math.Min(hechas, total) / 1048576.0:0.0} de {total / 1048576.0:0.0} MB)"
+                         : "leyendo la ROM" + puntos;
         Raylib.DrawText(cnt, W - 24 - Raylib.MeasureText(cnt, 20), 178, 20, Color.LightGray);
 
         // barra
