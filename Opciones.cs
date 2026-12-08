@@ -125,16 +125,38 @@ public sealed class Opciones
         Item Entrar(string etiq, Menu s) => new Item { Etiq = etiq, Accion = _ => { s.Sel = 0; actual = s; } };
 
         var ctrl = Sub("CONTROLLERS", () => { var l = new List<Item>(); for (int j = 0; j < (Cfg.FourPlayers ? 4 : 2); j++) l.Add(Jugador(j)); return l; });
+        Menu filtros = null!;
+        Item FiltroToggle(ScreenFilter f) => new Item
+        {
+            Etiq = ScreenFilters.Label(f).ToUpperInvariant(),
+            Valor = () => (ScreenFilters.Parse(Cfg.Filters) & f) != 0 ? "ON" : "OFF",
+            Accion = _ => { var set = ScreenFilters.Parse(Cfg.Filters); bool on = (set & f) == 0; Cfg.Filters = ScreenFilters.ToText(ScreenFilters.Set(set, f, on)); Configuracion.Guardar("Filters", Cfg.Filters); },
+        };
+        filtros = Sub("FILTERS", () => new List<Item>
+        {
+            new Item { Etiq = "SCALING", SoloLectura = true },
+            FiltroToggle(ScreenFilter.Bilinear),
+            FiltroToggle(ScreenFilter.SharpBilinear),
+            FiltroToggle(ScreenFilter.Fsr),
+            new Item { Etiq = "PIXEL ART", SoloLectura = true },
+            FiltroToggle(ScreenFilter.Xbr),
+            FiltroToggle(ScreenFilter.Scale3x),
+            new Item { Etiq = "EFFECTS", SoloLectura = true },
+            FiltroToggle(ScreenFilter.Vibrance),
+            FiltroToggle(ScreenFilter.Scanlines),
+            new Item { Etiq = "", SoloLectura = true },
+            new Item { Etiq = "ONE FILTER PER GROUP", SoloLectura = true },
+        });
         var pantalla = Sub("SCREEN", () => new List<Item>
         {
             Ciclo("FULLSCREEN", Pantallas, () => Cfg.FullScreen, v => Cfg.FullScreen = v, "FullScreen", v => v),
             Ciclo("MAX FPS", FpsLista, () => Cfg.Fps, v => Cfg.Fps = v, "Fps", v => v.ToString()),
             Bool("SHOWFPS", () => Cfg.ShowFps, v => Cfg.ShowFps = v, "SHOWFPS"),
+            new Item { Etiq = "FILTERS", Valor = () => { int n = ScreenFilters.All.Count(f => (ScreenFilters.Parse(Cfg.Filters) & f) != 0); return n == 0 ? "OFF" : n + " ON"; }, Accion = _ => { filtros.Padre = actual; filtros.Sel = 0; actual = filtros; } },
         });
         var audio = Sub("AUDIO", () => new List<Item>
         {
-            Entero("SOUND VOLUME", () => Cfg.SoundVolume, v => Cfg.SoundVolume = v, 0, 100, 5, "SoundVolume"),
-            Entero("MUSIC VOLUME", () => Cfg.MusicVolume, v => Cfg.MusicVolume = v, 0, 100, 5, "MusicVolume"),
+            Entero("VOLUME", () => Cfg.SoundVolume, v => Cfg.SoundVolume = v, 0, 100, 5, "SoundVolume"),
         });
         var extra = Sub("EXTRA", () => new List<Item>
         {
@@ -161,11 +183,17 @@ public sealed class Opciones
             new Item { Etiq = "YES", Accion = d => { if (d == 0) { if (NetSesionActiva()) pideDesconexionNet = true; else pideFin = true; Abierto = false; } } },
             new Item { Etiq = "NO", Accion = d => { if (d == 0) actual = m; } },
         });
+        var salir = Sub("QUIT?", () => new List<Item>
+        {
+            new Item { Etiq = "YES", Accion = d => { if (d == 0) { SalirDelJuego = true; Abierto = false; } } },
+            new Item { Etiq = "NO", Accion = d => { if (d == 0) actual = m; } },
+        });
         m.Items = () =>
         {
             var l = new List<Item> { Entrar("CONTROLLERS", ctrl), Entrar("SCREEN", pantalla), Entrar("AUDIO", audio), Entrar("EXTRA", extra), Entrar("GAME", juego), Entrar("NET PLAY", net) };
             if (EnPartida()) l.Add(new Item { Etiq = "END GAME", Accion = d => { if (d == 0) { fin.Sel = 1; actual = fin; } } });
             if (PideReinicio) l.Add(new Item { Etiq = "RESTART NOW", Accion = d => { if (d == 0) Reiniciar(); } });   // solo con cambios que piden reinicio
+            l.Add(new Item { Etiq = "QUIT", Accion = d => { if (d == 0) { salir.Sel = 1; actual = salir; } } });
             return l;
         };
         return m;
@@ -184,6 +212,8 @@ public sealed class Opciones
 
     /// <summary>true = se lanzo el nuevo proceso: Ventana sale del bucle y cierra Raylib / audio de forma normal.</summary>
     public bool SalirPorReinicio { get; private set; }
+    /// <summary>true = el usuario confirmo QUIT: Ventana sale del bucle y cierra el juego.</summary>
+    public bool SalirDelJuego { get; private set; }
 
     // RESTART NOW: lanza de nuevo el mismo exe con los mismos argumentos; si falla, aviso y el juego sigue.
     void Reiniciar(string[]? extra = null)

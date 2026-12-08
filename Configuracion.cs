@@ -54,6 +54,8 @@ public sealed class Configuracion
     public const int FpsMin = 60, FpsMax = 240;
     /// <summary>SHOWFPS (def. F): T = FPS de dibujo en el titulo (ventana) o arriba a la izquierda (pantalla completa). Solo ventana.</summary>
     public bool ShowFps = false;
+    /// <summary>Filters (def. NONE): filtros de pantalla (menu SCREEN > FILTERS). Lista separada por comas o NONE. Solo ventana.</summary>
+    public string Filters = "NONE";
 
     // --- Net Play (LAN, lockstep). Se configuran desde el menu OPCIONES > NET PLAY; al iniciar sesion el juego se reinicia con --net-host/--net-join.
     /// <summary>OFF, HOST o JOIN.</summary>
@@ -70,7 +72,7 @@ public sealed class Configuracion
     {
         ("BlackBackground", "F"), ("WaitAMoment", "F"), ("SoundVolume", "80"), ("MusicVolume", "80"),
         ("LivesAtStart", "3"), ("ClassicMusic", "F"), ("SuperMode", "F"), ("OriginalMode", "F"), ("PowerUpMode", "F"), ("FourPlayers", "F"),
-        ("FullScreen", "NO"), ("Fps", "60"), ("PlayerReady", "F"), ("SHOWFPS", "F"),
+        ("FullScreen", "NO"), ("Fps", "60"), ("PlayerReady", "F"), ("SHOWFPS", "F"), ("Filters", "NONE"),
         ("NetMode", "OFF"), ("NetIP", "127.0.0.1"), ("NetPort", "7000"), ("NetDelay", "2"),
     };
 
@@ -145,6 +147,7 @@ public sealed class Configuracion
                 else Console.WriteLine("FullScreen desconocido '" + fs + "': se usa NO");
                 continue;
             }
+            if (clave.Equals("Filters", StringComparison.OrdinalIgnoreCase)) { string fv = linea[(i + 1)..].Trim(); c.Filters = fv.Length == 0 ? "NONE" : fv; continue; }
             if (clave.Equals("NetMode", StringComparison.OrdinalIgnoreCase)) { string m = linea[(i + 1)..].Trim().ToUpperInvariant(); if (m == "OFF" || m == "HOST" || m == "JOIN") c.NetMode = m; continue; }
             if (clave.Equals("NetIP", StringComparison.OrdinalIgnoreCase)) { string ip = linea[(i + 1)..].Trim(); if (ip.Length > 0) c.NetIP = ip; continue; }
             if (clave.Equals("NetPort", StringComparison.OrdinalIgnoreCase)) { c.NetPort = Entero(linea[(i + 1)..], 1, 65535, 7000); continue; }

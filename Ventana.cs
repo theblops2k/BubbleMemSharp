@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Raylib_cs;
 
 namespace BubbleMemories.Port;
@@ -56,7 +57,7 @@ public static class Ventana
         }
         catch { }
         Raylib.SetExitKey(KeyboardKey.Null);               // ESCAPE ya no cierra el juego (lo usa el menu de Opciones); la ventana se cierra con su boton
-        if (completa) Raylib.ToggleBorderlessWindowed();   // pantalla completa sin cambiar la resolucion del monitor
+        if (completa) { Raylib.ToggleBorderlessWindowed(); Raylib.HideCursor(); }   // pantalla completa sin cambiar la resolucion del monitor
         // ORIGINAL + T: hay lugar si cada barra (sw - Ancho * k) / 2 alcanza Franja * k, con k = min(sw / Ancho, sh / Alto) de la pantalla real.
         // Sin lugar (pantalla igual o mas estrecha): queda como ORIGINAL (paneles de P3 / P4 en su lugar de siempre, sin franja).
         if (franjaVentana)
@@ -86,6 +87,7 @@ public static class Ventana
             franja = k0 > 0 && (sw0 - Video.Ancho * k0) / 2 >= Franja * k0 - 0.5f;
             if (franja) { g.PanelesLaterales = true; v.SpritesLaterales = true; }
         }
+        ForzarFocoVentana();
         // Ritmo propio (no SetTargetFPS): plazo acumulado de 1/60 s. SetTargetFPS(60) espera por cuadro sin compensar el exceso
         // y daba ~59,86 fps: la CPU de sonido genera 496 muestras por cuadro, faltaban ~70 por segundo y la cola se vaciaba (cortes).
         // Audio.Ajuste corrige la deriva entre el reloj del juego y el de la placa de audio (+-0,3 ms por cuadro como mucho).
@@ -148,7 +150,7 @@ public static class Ventana
         Raylib.UnloadImage(img);
         var px = new Color[Video.Ancho * Video.Alto];
         // WIDESCREEN: texturas del marco lateral (n columnas de juego x 224), se rehacen si cambia n
-        Texture2D texIzq = default, texDer = default; int anchoMarco = 0; uint[] bufMarco = new uint[0]; Color[] pxMarco = new Color[0];
+        Texture2D texIzq = default, texDer = default, texComp = default; int anchoMarco = 0; uint[] bufMarco = new uint[0]; Color[] pxMarco = new Color[0]; Color[] pxComp = Array.Empty<Color>();
         var origen = new Rectangle(0, 0, Video.Ancho, Video.Alto);
         // NO + T: el juego queda corrido Franja x escala a la derecha (franja izquierda en 0..Franja*escala-1)
         var destino = new Rectangle(franjaVentana ? Franja * escala : 0, 0, Video.Ancho * escala, Video.Alto * escala);
@@ -156,6 +158,7 @@ public static class Ventana
         int cuadros = 0;
         int fpsMostrado = 0;   // SHOWFPS: cuadros dibujados en el ultimo segundo (Contar), el mismo valor del titulo
         double plazo = Raylib.GetTime();
+        double tInicioFoco = Raylib.GetTime(); bool focoForzado = false;
         // WaitAMoment=F: sin la cuenta, el cartel CREDIT (0x401808, que HudTask 0x1BB50 muestra mientras B(0x407139) = 0) se veria 1 cuadro antes
         // de la animacion previa al logo. Se muestra negro hasta la pasada en que B(0x407139) deja de ser 0 (incluida). Solo pantalla: la RAM no cambia. (arranqueNegro ya inicializado)
         void Contar()
@@ -221,6 +224,8 @@ public static class Ventana
             return ng;
         }
         var op = new Opciones { EnPartida = () => g.EnPartida, NetSesionActiva = () => netSesionActiva };   // Menu de Opciones (Opciones.cs), ver Menu() mas abajo
+        ScreenFilter filtroActivo = ScreenFilters.Parse(Configuracion.Leer().Filters);
+        FilterRenderer? filtroRender = null;
         void Presentar(bool negro, bool menu, bool pausaHost)
         {
             for (int i = 0; i < px.Length; i++) { uint c = negro ? 0 : v.Pantalla[i]; px[i] = new Color((byte)(c >> 16), (byte)(c >> 8), (byte)c, (byte)255); }
@@ -233,14 +238,26 @@ public static class Ventana
                 float k = Math.Min(sw / Video.Ancho, sh / Video.Alto);   // proporcional: mantiene el aspecto, centrado, barras negras
                 destino = new Rectangle((sw - Video.Ancho * k) / 2, (sh - Video.Alto * k) / 2, Video.Ancho * k, Video.Alto * k);
             }
-            Raylib.DrawTexturePro(tex, origen, destino, Vector2.Zero, 0, Color.White);
             bool intro = ancha && g.FondoIntro;                      // WIDESCREEN + pre-nivel 1: fondo animado tambien en las barras (Video.FondoLateral)
             // WIDESCREEN + seleccion de modo / tutorial: fondo (imagen unica) reflejado en las barras (Video.FondoLateral, modo). El tutorial respeta BlackBackground (T = barras negras)
             bool modoSel = ancha && (g.FondoModo || (g.FondoTutorial && !fondoNegro && g.CapaCeroEsFondoDeRonda));
             // WIDESCREEN + records (capa 3, periodico) / game over (capa 0, reflejado o periodico en el final): mismo relleno, sin BlackBackground (no es el fondo de la ronda)
             bool records = ancha && g.FondoRecords, gameOver = ancha && g.FondoGameOver;
             bool fondoLat = intro || modoSel || records || gameOver;
-            if ((ancha || franja) && !negro && (v.SpritesLaterales || EnNivel() || fondoLat)) RellenoLateral(EnNivel() && !fondoLat, fondoLat, modoSel || (gameOver && !g.FondoGameOverPeriodico), modoSel && g.FondoTitulo, records ? 3 : 0);
+            bool hayLateral = (ancha || franja) && !negro && (v.SpritesLaterales || EnNivel() || fondoLat);
+            if (filtroActivo == ScreenFilter.None)
+            {
+                Raylib.DrawTexturePro(tex, origen, destino, Vector2.Zero, 0, Color.White);
+                if (hayLateral) RellenoLateral(EnNivel() && !fondoLat, fondoLat, modoSel || (gameOver && !g.FondoGameOverPeriodico), modoSel && g.FondoTitulo, records ? 3 : 0);
+            }
+            else if (hayLateral)
+            {
+                RellenoLateral(EnNivel() && !fondoLat, fondoLat, modoSel || (gameOver && !g.FondoGameOverPeriodico), modoSel && g.FondoTitulo, records ? 3 : 0); // centro+laterales juntos (sin costura)
+            }
+            else
+            {
+                (filtroRender ??= new FilterRenderer()).Draw(tex, destino, filtroActivo);
+            }
             if (showFps && completa)
             {
                 // SHOWFPS en pantalla completa: tamano = alto / 24 (45 px en 1080, 30 en 720); margen 8 px referidos a 480 de alto
@@ -297,13 +314,16 @@ public static class Ventana
             int n = ancha ? Math.Min((int)Math.Ceiling(barra / k), 4096) : Franja;
             if (n != anchoMarco)
             {
-                if (anchoMarco > 0) { Raylib.UnloadTexture(texIzq); Raylib.UnloadTexture(texDer); }
+                if (anchoMarco > 0) { Raylib.UnloadTexture(texIzq); Raylib.UnloadTexture(texDer); if (texComp.Id != 0) Raylib.UnloadTexture(texComp); }
                 Image im = Raylib.GenImageColor(n, Video.Alto, Color.Black);
                 texIzq = Raylib.LoadTextureFromImage(im); texDer = Raylib.LoadTextureFromImage(im);
                 Raylib.UnloadImage(im);
-                anchoMarco = n; bufMarco = new uint[n * Video.Alto]; pxMarco = new Color[n * Video.Alto];
+                Image im2 = Raylib.GenImageColor(Video.Ancho + 2 * n, Video.Alto, Color.Black);
+                texComp = Raylib.LoadTextureFromImage(im2);
+                Raylib.UnloadImage(im2);
+                anchoMarco = n; bufMarco = new uint[n * Video.Alto]; pxMarco = new Color[n * Video.Alto]; pxComp = new Color[(Video.Ancho + 2 * n) * Video.Alto];
             }
-            void Lado(Texture2D t, int x0, float dx)
+            void Llenar(int x0)
             {
                 if (fondo) v.FondoLateral(bufMarco, x0, n, modo, titulo, capa); else if (marco) v.MarcoLateral(bufMarco, x0, n); else Array.Fill(bufMarco, 0u);
                 if (v.SpritesLaterales)                                 // sprites fuera de 0..319 (paneles de P3 / P4) encima del marco
@@ -321,12 +341,34 @@ public static class Ventana
                         }
                     }
                 }
-                for (int i = 0; i < pxMarco.Length; i++) { uint c = bufMarco[i]; pxMarco[i] = new Color((byte)(c >> 16), (byte)(c >> 8), (byte)c, (byte)255); }
-                Raylib.UpdateTexture(t, pxMarco);
-                Raylib.DrawTexturePro(t, new Rectangle(0, 0, n, Video.Alto), new Rectangle(dx, destino.Y, n * k, destino.Height), Vector2.Zero, 0, Color.White);
             }
-            Lado(texIzq, -n, destino.X - n * k);
-            Lado(texDer, Video.Ancho, destino.X + destino.Width);
+            if (filtroActivo == ScreenFilter.None)
+            {
+                void Lado(Texture2D t, int x0, float dx)
+                {
+                    Llenar(x0);
+                    for (int i = 0; i < pxMarco.Length; i++) { uint c = bufMarco[i]; pxMarco[i] = new Color((byte)(c >> 16), (byte)(c >> 8), (byte)c, (byte)255); }
+                    Raylib.UpdateTexture(t, pxMarco);
+                    Raylib.DrawTexturePro(t, new Rectangle(0, 0, n, Video.Alto), new Rectangle(dx, destino.Y, n * k, destino.Height), Vector2.Zero, 0, Color.White);
+                }
+                Lado(texIzq, -n, destino.X - n * k);
+                Lado(texDer, Video.Ancho, destino.X + destino.Width);
+            }
+            else
+            {
+                // Con filtro: componer [lateral izq][centro][lateral der] en una sola textura nativa y filtrar una vez (sin costura).
+                int totalW = Video.Ancho + 2 * n;
+                Llenar(-n);
+                for (int y = 0; y < Video.Alto; y++)
+                    for (int i = 0; i < n; i++) { uint c = bufMarco[y * n + i]; pxComp[y * totalW + i] = new Color((byte)(c >> 16), (byte)(c >> 8), (byte)c, (byte)255); }
+                for (int y = 0; y < Video.Alto; y++)
+                    for (int i = 0; i < Video.Ancho; i++) pxComp[y * totalW + n + i] = px[y * Video.Ancho + i];
+                Llenar(Video.Ancho);
+                for (int y = 0; y < Video.Alto; y++)
+                    for (int i = 0; i < n; i++) { uint c = bufMarco[y * n + i]; pxComp[y * totalW + n + Video.Ancho + i] = new Color((byte)(c >> 16), (byte)(c >> 8), (byte)c, (byte)255); }
+                Raylib.UpdateTexture(texComp, pxComp);
+                (filtroRender ??= new FilterRenderer()).Draw(texComp, new Rectangle(destino.X - n * k, destino.Y, totalW * k, destino.Height), filtroActivo);
+            }
         }
         // Menu de Opciones (Opciones.cs): TAB lo abre / cierra en CUALQUIER pantalla; abierto = juego congelado (sin pasadas, sin entradas, sin escribir RAM),
         // se sigue dibujando el ultimo cuadro (v.Dibujar lee la RAM) con el menu encima.
@@ -379,6 +421,7 @@ public static class Ventana
             fondoNegro = c.BlackBackground;
             v.SinCapaCero = fondoNegro ? () => g.CapaCeroEsFondoDeRonda : null;
             showFps = c.ShowFps;
+            filtroActivo = ScreenFilters.Parse(c.Filters);
             if (!completa) Raylib.SetWindowTitle(showFps ? "Bubble Memories PC - " + fpsMostrado + " Fps" : "Bubble Memories PC");
             // FullScreen, Fps (MaxFPS), FourPlayers y WaitAMoment piden reiniciar el juego
         }
@@ -387,8 +430,9 @@ public static class Ventana
         if (fps <= 60)
         {
             // Fps = 60: el camino de siempre (una pasada de logica y un dibujo por vuelta, plazo acumulado con Audio.Ajuste)
-            for (int n = 0; !Raylib.WindowShouldClose() && !op.SalirPorReinicio && (frames == 0 || n < frames); )
+            for (int n = 0; !Raylib.WindowShouldClose() && !op.SalirPorReinicio && !op.SalirDelJuego && (frames == 0 || n < frames); )
             {
+                if (!focoForzado && Raylib.GetTime() - tInicioFoco >= 1.0) { ForzarFocoVentana(); focoForzado = true; }
                 Contar();
                 bool menu = Menu();
                 bool pausaHost = net != null && netSesionActiva && net.PausadoPorPeer;
@@ -444,8 +488,9 @@ public static class Ventana
             bool hayAnt = false, negro = arranqueNegro, retMoneda = false, retF8 = false;
             double pasoDibujo = 1.0 / fps, tDibujo = plazo, pasoLogica = 1.0 / 60;
             int n = 0;
-            while (!Raylib.WindowShouldClose() && !op.SalirPorReinicio && (frames == 0 || n < frames))
+            while (!Raylib.WindowShouldClose() && !op.SalirPorReinicio && !op.SalirDelJuego && (frames == 0 || n < frames))
             {
+                if (!focoForzado && Raylib.GetTime() - tInicioFoco >= 1.0) { ForzarFocoVentana(); focoForzado = true; }
                 bool menu = Menu();
                 bool pausaHost = net != null && netSesionActiva && net.PausadoPorPeer;
                 if (menu || pausaHost) { retMoneda = retF8 = false; hayAnt = false; plazo = Raylib.GetTime(); }   // menu/pausa: nada llega al juego, sin atraso que recuperar
@@ -502,11 +547,49 @@ public static class Ventana
         }
         Opciones.Liberar();
         Raylib.UnloadTexture(tex);
-        if (anchoMarco > 0) { Raylib.UnloadTexture(texIzq); Raylib.UnloadTexture(texDer); }
+        if (anchoMarco > 0) { Raylib.UnloadTexture(texIzq); Raylib.UnloadTexture(texDer); if (texComp.Id != 0) Raylib.UnloadTexture(texComp); }
         net?.Dispose();
         audio?.Dispose();
         Raylib.CloseWindow();
         Game.Puertos = null;
+    }
+
+    [DllImport("raylib", CallingConvention = CallingConvention.Cdecl)]
+    static extern void SetWindowFocused();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
+    delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    static void ForzarFocoVentana()
+    {
+        try { SetWindowFocused(); } catch { }
+        try
+        {
+            uint pid = (uint)Environment.ProcessId;
+            IntPtr hwnd = IntPtr.Zero;
+            EnumWindows((h, _) => { GetWindowThreadProcessId(h, out uint wpid); if (wpid == pid && IsWindowVisible(h)) { hwnd = h; return false; } return true; }, IntPtr.Zero);
+            if (hwnd == IntPtr.Zero) return;
+            IntPtr fg = GetForegroundWindow();
+            uint fgThread = GetWindowThreadProcessId(fg, out _);
+            uint curThread = GetCurrentThreadId();
+            bool attached = false;
+            if (fgThread != curThread) attached = AttachThreadInput(curThread, fgThread, true);
+            ShowWindowAsync(hwnd, 9);
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            SetFocus(hwnd);
+            if (attached) AttachThreadInput(curThread, fgThread, false);
+            try { SetWindowFocused(); } catch { }
+        }
+        catch { }
     }
 
     // ---- Entradas reales (solo modo ventana): arma los 32 puertos 0x4A0000..0x4A001F (activos en 0) como los graba sonda_partida.lua.
