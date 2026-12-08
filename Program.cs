@@ -5,10 +5,12 @@ using BubbleMemories.Port;
 // practica; jefes en 10, 20, ..., 80), con la intro de mundo y la presentacion del jefe. N invalido o fuera del modo elegido: se ignora.
 // --puerta [3|4] (solo --ventana, prueba): cuando aparece la puerta 0x159 (sala secreta) o la dorada 0x156 (ronda 70, 7 pociones), P3 y P4
 // (o solo el pedido) se ponen sobre ella hasta que la tomen. Sin puerta en la ronda no hace nada. Otros modos: se quita y se ignora.
+// --net-host <puerto> [--net-delay N] / --net-join <ip:puerto> [--net-delay N]: Net Play LAN (lockstep, 60 fps forzado).
 // Las ROMs se leen de <carpeta del ejecutable>\Roms: bubblem.zip y, opcional, eeprom (ver Graficos.Carpeta).
 // Release: SIN argumentos (doble clic) arranca solo el juego en ventana, sin ninguna herramienta de depuracion. Las pruebas contra MAME
 // quedan detras de --validar; --ventana, --medir, --forzaritem, --probar, --probar-items, --imagen, --level y --puerta siguen igual (desarrollo).
-if (args.Length == 0) return Jugar(0, 0, 0, null);
+Netplay.Rol netRol = Netplay.Rol.Ninguno; string netIp = "127.0.0.1"; int netPuerto = 7000; int netDelay = 2; bool netAuto = false;
+if (args.Length == 0) return Jugar(0, 0, 0, null, netRol, netIp, netPuerto, netDelay, netAuto);
 LogError.AdjuntarConsola();                            // WinExe: con argumentos (desarrollo) la salida vuelve a la consola que lo lanzo
 bool validar = args[0] == "--validar";
 if (validar) args = args[1..];
@@ -35,8 +37,27 @@ int probarPuerta = 0;                                  // --puerta [3|4] (solo -
         args = args.Where((a, i) => i != pi && !(conJ && i == pi + 1)).ToArray();
     }
 }
+{
+    int di = Array.IndexOf(args, "--net-delay");
+    if (di >= 0) { if (di + 1 < args.Length && int.TryParse(args[di + 1], out int d)) netDelay = Math.Clamp(d, 0, 4); args = args.Where((a, i) => i != di && i != di + 1).ToArray(); }
+    int ai = Array.IndexOf(args, "--net-autostart");
+    if (ai >= 0) { netAuto = true; args = args.Where((a, i) => i != ai).ToArray(); }
+    int hi = Array.IndexOf(args, "--net-host");
+    if (hi >= 0) { netRol = Netplay.Rol.Host; if (hi + 1 < args.Length && int.TryParse(args[hi + 1], out int p)) netPuerto = Math.Clamp(p, 1, 65535); args = args.Where((a, i) => i != hi && i != hi + 1).ToArray(); }
+    int ji = Array.IndexOf(args, "--net-join");
+    if (ji >= 0)
+    {
+        netRol = Netplay.Rol.Cliente;
+        if (ji + 1 < args.Length)
+        {
+            string ep = args[ji + 1]; int c = ep.LastIndexOf(':');
+            if (c > 0) { netIp = ep[..c]; if (int.TryParse(ep[(c + 1)..], out int p)) netPuerto = Math.Clamp(p, 1, 65535); } else netIp = ep;
+        }
+        args = args.Where((a, i) => i != ji && i != ji + 1).ToArray();
+    }
+}
 // --ventana (tambien "--forzaritem ID --ventana") no lee aca la ROM: primero Files\ y, si falta, la ROM (Arranque.Preparar)
-bool esVentana = args.Length >= 1 && (args[0] == "--ventana" || args.Length >= 3 && args[0] == "--forzaritem" && args[2] == "--ventana");
+bool esVentana = netRol != Netplay.Rol.Ninguno || (args.Length >= 1 && (args[0] == "--ventana" || args.Length >= 3 && args[0] == "--forzaritem" && args[2] == "--ventana"));
 byte[] romBytes = Array.Empty<byte>();
 if (!esVentana)
 {
@@ -156,12 +177,14 @@ if (forzarItem >= 0 && args.Length >= 1 && args[0] == "--probar")
     return 0;
 }
 
+if (netRol != Netplay.Rol.Ninguno && (args.Length == 0 || args[0] == "--ventana"))
+    return Jugar(args.Length >= 2 && args[0] == "--ventana" && int.TryParse(args[1], out int nf) ? nf : 0, nivelInicial, probarPuerta, ForzarHook(), netRol, netIp, netPuerto, netDelay, netAuto);
 if (args.Length >= 1 && args[0] == "--ventana")
-    return Jugar(args.Length >= 2 ? int.Parse(args[1]) : 0, nivelInicial, probarPuerta, ForzarHook());
+    return Jugar(args.Length >= 2 ? int.Parse(args[1]) : 0, nivelInicial, probarPuerta, ForzarHook(), netRol, netIp, netPuerto, netDelay, netAuto);
 
 // Juego en ventana (doble clic y --ventana). frames, nivel, puerta y hook: solo desarrollo (0 / null = juego normal).
 // Cualquier excepcion no controlada -> log_error.cfg junto al ejecutable + aviso (LogError.Fallar).
-static int Jugar(int frames, int nivel, int puerta, Action<Game>? hook)
+static int Jugar(int frames, int nivel, int puerta, Action<Game>? hook, Netplay.Rol netRol, string netIp, int netPuerto, int netDelay, bool netAuto)
 {
     AppDomain.CurrentDomain.UnhandledException += (_, e) => { if (e.ExceptionObject is Exception ex) LogError.Fallar(ex, false); };
     try
@@ -179,12 +202,13 @@ static int Jugar(int frames, int nivel, int puerta, Action<Game>? hook)
         gv.VidasAlEntrar = cfg.LivesAtStart; gv.ModoSuper = cfg.SuperMode; gv.ModoOriginal = cfg.OriginalMode; gv.ModoPowerUp = cfg.PowerUpMode;
         gv.CuatroJugadores = cfg.FourPlayers;
         gv.PlayerReady = cfg.PlayerReady;              // PlayerReady=T: leyendas "Player N Ready!" (Game.PintarLeyendasListo)
+        gv.ClassicMusic = cfg.ClassicMusic;            // ClassicMusic=T: en modo Historia usa la musica de WorldIntroScene() y RoundMusic() de Practica
         gv.NivelInicial = nivel;                       // --level N (0 = sin cambios; ver Game.NivelInicial)
         gv.ProbarPuerta = puerta;                      // --puerta [3|4] (0 = sin cambios; ver Game.ProbarPuerta)
         gv.IdiomaIntro = cfg.Language;                 // spanish: texto de la intro de mundo en espanol (TextoIntro.cs)
         gv.CargarEeprom(datos.Eeprom);
         gv.Reset();
-        Ventana.Correr(gv, 3, frames, g => { LogError.Pasadas++; hook?.Invoke(g); }, cfg.BlackBackground, sprV, cfg.SoundVolume, cfg.MusicVolume, datos, cfg.FullScreen, cfg.Fps, cfg.ShowFps);
+        Ventana.Correr(gv, 3, frames, g => { LogError.Pasadas++; hook?.Invoke(g); }, cfg.BlackBackground, sprV, cfg.SoundVolume, cfg.MusicVolume, datos, cfg.FullScreen, cfg.Fps, cfg.ShowFps, netRol, netIp, netPuerto, netDelay, netAuto);
         return 0;
     }
     catch (Exception ex) { LogError.Fallar(ex, true); return 1; }
@@ -313,14 +337,8 @@ if (args.Length >= 3 && args[0] == "--imagen")
         var fotos = (Environment.GetEnvironmentVariable("PORT_FOTOS") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToHashSet();
         using FileStream? fhue = Environment.GetEnvironmentVariable("PORT_HUELLA") is string hu && hu != "" ? File.Create(hu) : null;
         string[] audArg = (Environment.GetEnvironmentVariable("PORT_AUDIO") ?? "").Split(':', 3);
-        Audio? audioDiag = audArg.Length == 3 ? new Audio(gi.M) { VolumenEfectos = int.Parse(audArg[0]), VolumenMusica = int.Parse(audArg[1]) } : null;
+        AudioNativo? audioDiag = audArg.Length == 3 ? new AudioNativo(gi.M) { VolumenEfectos = int.Parse(audArg[0]), VolumenMusica = int.Parse(audArg[1]) } : null;
         string? audioArch = audArg.Length == 3 ? audArg[2] : null;
-        if (audioDiag != null && Environment.GetEnvironmentVariable("PORT_AUDIO_WAV") == "1")   // diagnostico: con WAV (espera la carga, 60 s max.)
-        {
-            audioDiag.IniciarWav();
-            for (int t = 0; t < 600 && audioDiag.PistasWav < 157; t++) Thread.Sleep(100);
-            Console.WriteLine($"audio WAV (diagnostico): {audioDiag.PistasWav} pistas");
-        }
         for (int k = 0; k < int.Parse(args[1]); k++)
         {
             pasadaActual = k + 1;
@@ -347,7 +365,7 @@ if (args.Length >= 3 && args[0] == "--imagen")
                 audioDiag.Copia = (l, r) => sq += (double)l * l + (double)r * r;
                 audioDiag.Cuadro();
                 long nn = Math.Max(1, audioDiag.Muestras - n0);
-                File.AppendAllText(audioArch!, $"{k + 1} {Math.Sqrt(sq / (2 * nn)):F1} {audioDiag.Disparos} {audioDiag.Ocultos} {audioDiag.Sonando}\n");
+                File.AppendAllText(audioArch!, $"{k + 1} {Math.Sqrt(sq / (2 * nn)):F1} {audioDiag.Paquetes} {audioDiag.NoNulas} {audioDiag.MsTotal / Math.Max(1, audioDiag.Cuadros):F3}\n");
             } if (fs != null && k + 1 >= desdeSerie) fs.Write(gi.M.Dump(0x400000, 0x20000));
             if (Environment.GetEnvironmentVariable("PORT_ANILLO") is string pan && pan != "")   // PORT_ANILLO=archivo: bytes nuevos del anillo 0xC00000 por pasada (texto)
             {

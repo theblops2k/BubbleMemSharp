@@ -73,6 +73,18 @@ public sealed class Scheduler
         return r;
     }
 
+    /// <summary>Reinicia el planificador (todas las ranuras libres).</summary>
+    public void Reset()
+    {
+        for (int n = 0; n < 16; n++)
+        {
+            co[n] = null;
+            uint t = Ranuras + 16u * (uint)n;
+            for (uint i = 0; i < 16; i++) m.B(t + i, 0);
+        }
+        m.W(IndiceActual, 0); m.L(RanuraActual, Ranuras);
+    }
+
     /// <summary>0x1005AC: una pasada por las 16 ranuras.</summary>
     public void Dispatch()
     {

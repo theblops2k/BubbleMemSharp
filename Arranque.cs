@@ -1,7 +1,6 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Windows.Forms;
-using Sonido.Nucleo;
 
 namespace BubbleMemories.Port;
 
@@ -44,13 +43,8 @@ public static class Arranque
             var t = Task.Run<DatosJuego?>(() =>
             {
                 DatosJuego r;
-                // Total de la barra apenas se tiene el programa: archivos de Files\ + WAV a renderizar (estimado; Audio lo corrige)
-                Action<byte[]> conPrograma = prog =>
-                {
-                    int wav = Prerender.Pendientes(Files, a => a < prog.Length ? prog[a] : (byte)0);
-                    ProgresoWav.WavEstimados = wav;
-                    ProgresoWav.Sumar(Partes.Length + wav);
-                };
+                // Total de la barra: solo los archivos de Files\ (00127: sin WAV; el audio nativo renderiza en vivo)
+                Action<byte[]> conPrograma = _ => ProgresoWav.Sumar(Partes.Length);
                 try { r = LeerRom(fuente, conPrograma); }
                 catch (Exception e) { malo = e; return null; }
                 try { Guardar(r); Console.WriteLine($"datos: generados en {Files} desde {fuente}"); }
@@ -112,7 +106,7 @@ public static class Arranque
     }
 
     // ---- Files\ ----
-    static DatosJuego? LeerFiles()
+    internal static DatosJuego? LeerFiles()
     {
         try
         {

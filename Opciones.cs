@@ -18,6 +18,8 @@ public sealed class Opciones
     public bool Abierto { get; private set; }
     /// <summary>Valores actuales (se releen del archivo al abrir); Ventana los aplica al cerrar.</summary>
     public Configuracion Cfg { get; private set; } = new Configuracion();
+    /// <summary>Opciones de NET PLAY (se guardan en Netplay.cfg y se recuerdan entre partidas).</summary>
+    public ConfiguracionNetplay NetCfg { get; private set; } = new ConfiguracionNetplay();
     readonly Configuracion inicial;                        // valores con que arranco la ventana: lo que pide reinicio se compara con esto
 
     sealed class Item
@@ -25,6 +27,7 @@ public sealed class Opciones
         public string Etiq = "";
         public Func<string> Valor = () => "";
         public Action<int> Accion = _ => { };              // -1 izquierda, +1 derecha, 0 ENTER
+        public bool SoloLectura;                            // solo visual: se muestra en tono tenue
     }
     sealed class Menu
     {
@@ -39,19 +42,56 @@ public sealed class Opciones
     Menu principal = new Menu();
     // captura de tecla / boton: jugador, casilla (Controles.Up.. o -1 = salto del mando, -2 = disparo del mando)
     bool capturando; int capJ, capSlot;
+    // captura de texto (NET PLAY: IP)
+    bool capturandoTexto; string textoBuf = ""; Action<string>? textoOk;
     string aviso = ""; int avisoT;
+
+    // Net Play lobby (descubrimiento de salas / ready)
+    NetLobby? lobby;
+    bool inicioNetListo;
+    // Configuracion de sala (host, parametros definidos para la sala; se guardan en Netplay.cfg)
+    int netVidas = 3; bool netSuper, netOriginal, netPowerUp, netClassicMusic = false; byte netCreditos = 9; // 255 = infinito
+
+    public sealed class NetInicio
+    {
+        public Netplay.Rol Rol; public string Ip = "127.0.0.1"; public int Puerto = 7000; public int Retardo = 2;
+        public int Vidas = 3; public bool Super, Original, PowerUp, ClassicMusic = false; public byte Creditos = 9; public int Nivel = 1;
+    }
+    NetInicio? pedidoNetInicio;
+    public NetInicio? TomarPedidoNetInicio() { var p = pedidoNetInicio; pedidoNetInicio = null; return p; }
 
     static readonly string[] Pantallas = { "NO", "ORIGINAL", "WIDESCREEN" };
     static readonly int[] FpsLista = { 60, 120, 144, 240 };
 
     public Opciones() { inicial = Configuracion.Leer(); principal = Armar(); actual = principal; }
 
+    void CargarNetCfg()
+    {
+        NetCfg = ConfiguracionNetplay.Leer();
+        netVidas = NetCfg.Lives; netSuper = NetCfg.SuperMode; netOriginal = NetCfg.OriginalMode; netPowerUp = NetCfg.PowerUpMode; netClassicMusic = NetCfg.ClassicMusic; netCreditos = NetCfg.Credits;
+    }
+
     public void Abrir()
     {
         Cfg = Configuracion.Leer(); Controles.Cargar();
-        pideFin = false;
-        actual = principal; principal.Sel = 0; capturando = false; aviso = ""; Abierto = true;
+        CargarNetCfg();
+        pideFin = false; inicioNetListo = false;
+        CancelarLobby();
+        actual = principal; principal.Sel = 0; capturando = false; capturandoTexto = false; aviso = ""; Abierto = true;
         while (Raylib.GetKeyPressed() != 0) { }            // vacia las teclas en cola (la que abrio el menu)
+    }
+
+    public void AbrirNetPlay()
+    {
+        Cfg = Configuracion.Leer(); Controles.Cargar();
+        CargarNetCfg();
+        pideFin = false; inicioNetListo = false;
+        CancelarLobby();
+        actual = principal;
+        // entrar en submenu NET PLAY
+        foreach (var it in principal.Items()) { if (it.Etiq == "NET PLAY") { it.Accion(0); break; } }
+        actual.Sel = 0; capturando = false; capturandoTexto = false; aviso = ""; Abierto = true;
+        while (Raylib.GetKeyPressed() != 0) { }
     }
 
     bool PideReinicio => Cfg.FullScreen != inicial.FullScreen || Cfg.Fps != inicial.Fps || Cfg.FourPlayers != inicial.FourPlayers || Cfg.WaitAMoment != inicial.WaitAMoment;
@@ -107,18 +147,23 @@ public sealed class Opciones
             Bool("SUPER MODE", () => Cfg.SuperMode, v => Cfg.SuperMode = v, "SuperMode"),
             Bool("ORIGINAL MODE", () => Cfg.OriginalMode, v => Cfg.OriginalMode = v, "OriginalMode"),
             Bool("POWER UP MODE", () => Cfg.PowerUpMode, v => Cfg.PowerUpMode = v, "PowerUpMode"),
+            Bool("CLASSIC MUSIC", () => Cfg.ClassicMusic, v => Cfg.ClassicMusic = v, "ClassicMusic"),
             Bool("FOUR PLAYERS", () => Cfg.FourPlayers, v => Cfg.FourPlayers = v, "FourPlayers"),
             Bool("PLAYER READY", () => Cfg.PlayerReady, v => Cfg.PlayerReady = v, "PlayerReady"),
         });
-        // END GAME (solo con partida en curso, EnPartida): confirmacion YES / NO (abre en NO); YES cierra el menu y Ventana llama a Game.TerminarPartida
+        Menu net = null!;
+        var netSettings = new Menu { Titulo = "SETTINGS", Items = () => MenuNetSettings() };
+        net = Sub("NET PLAY", () => MenuNetPlay(netSettings));
+        netSettings.Padre = net;
+        // END GAME (solo con partida en curso, EnPartida): confirmacion YES / NO (abre en NO); en Net Play funciona como Disconnect
         var fin = Sub("END GAME?", () => new List<Item>
         {
-            new Item { Etiq = "YES", Accion = d => { if (d == 0) { pideFin = true; Abierto = false; } } },
+            new Item { Etiq = "YES", Accion = d => { if (d == 0) { if (NetSesionActiva()) pideDesconexionNet = true; else pideFin = true; Abierto = false; } } },
             new Item { Etiq = "NO", Accion = d => { if (d == 0) actual = m; } },
         });
         m.Items = () =>
         {
-            var l = new List<Item> { Entrar("CONTROLLERS", ctrl), Entrar("SCREEN", pantalla), Entrar("AUDIO", audio), Entrar("EXTRA", extra), Entrar("GAME", juego) };
+            var l = new List<Item> { Entrar("CONTROLLERS", ctrl), Entrar("SCREEN", pantalla), Entrar("AUDIO", audio), Entrar("EXTRA", extra), Entrar("GAME", juego), Entrar("NET PLAY", net) };
             if (EnPartida()) l.Add(new Item { Etiq = "END GAME", Accion = d => { if (d == 0) { fin.Sel = 1; actual = fin; } } });
             if (PideReinicio) l.Add(new Item { Etiq = "RESTART NOW", Accion = d => { if (d == 0) Reiniciar(); } });   // solo con cambios que piden reinicio
             return l;
@@ -128,15 +173,20 @@ public sealed class Opciones
 
     /// <summary>Lo pone Ventana: true = hay partida en curso (Game.EnPartida); solo entonces el menu principal muestra END GAME.</summary>
     public Func<bool> EnPartida = () => false;
+    /// <summary>Lo pone Ventana: true = hay una sesion de netplay online activa (permite desconectar desde NET PLAY).</summary>
+    public Func<bool> NetSesionActiva = () => false;
     bool pideFin;
     /// <summary>true una vez tras confirmar YES en END GAME (el menu ya se cerro): Ventana termina la partida.</summary>
     public bool TomarPedidoFin() { bool r = pideFin; pideFin = false; return r; }
+    bool pideDesconexionNet;
+    /// <summary>true una vez si el usuario pidio desconectar la sesion online (Ventana debe notificar y resetear).</summary>
+    public bool TomarPedidoDesconexionNet() { bool r = pideDesconexionNet; pideDesconexionNet = false; return r; }
 
     /// <summary>true = se lanzo el nuevo proceso: Ventana sale del bucle y cierra Raylib / audio de forma normal.</summary>
     public bool SalirPorReinicio { get; private set; }
 
     // RESTART NOW: lanza de nuevo el mismo exe con los mismos argumentos; si falla, aviso y el juego sigue.
-    void Reiniciar()
+    void Reiniciar(string[]? extra = null)
     {
         try
         {
@@ -146,7 +196,17 @@ public sealed class Opciones
             var psi = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Environment.CurrentDirectory };
             // ejecutado con "dotnet Port.dll": el host es dotnet y el primer argumento (la dll) se conserva
             int desde = string.Equals(Path.GetFileNameWithoutExtension(exe), "dotnet", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
-            for (int i = desde; i < args.Length; i++) psi.ArgumentList.Add(args[i]);
+            // base: args originales, pero sin argumentos de netplay previos (para no acumular)
+            var baseArgs = new List<string>();
+            for (int i = desde; i < args.Length; i++)
+            {
+                string a = args[i];
+                if (a == "--net-host" || a == "--net-join" || a == "--net-delay" || a == "--level") { if (i + 1 < args.Length) i++; continue; }
+                if (a == "--net-autostart") continue;
+                baseArgs.Add(a);
+            }
+            foreach (var a in baseArgs) psi.ArgumentList.Add(a);
+            if (extra != null) foreach (var a in extra) psi.ArgumentList.Add(a);
             if (System.Diagnostics.Process.Start(psi) == null) { Avisar("RESTART FAILED"); return; }
             SalirPorReinicio = true; Abierto = false;
         }
@@ -232,6 +292,126 @@ public sealed class Opciones
         while (Raylib.GetKeyPressed() != 0) { }            // la tecla que confirmo (ENTER) no cuenta
     }
 
+    void CapturarTexto(string actual, Action<string> ok)
+    {
+        capturandoTexto = true; textoBuf = actual ?? ""; textoOk = ok; aviso = "";
+        while (Raylib.GetKeyPressed() != 0) { }
+    }
+
+    void IniciarNetplay()
+    {
+        if (lobby == null) return;
+        var tipo = lobby.Tipo; string hostIp = lobby.HostIp; int puerto = lobby.PuertoJuego, retardo = lobby.Retardo;
+        int vidas = lobby.Vidas; bool sup = lobby.Super, orig = lobby.Original, pw = lobby.PowerUp; bool cm = lobby.ClassicMusic; byte cred = lobby.Creditos;
+        CancelarLobby();
+        pedidoNetInicio = new NetInicio
+        {
+            Rol = tipo == NetLobby.Modo.Host ? Netplay.Rol.Host : Netplay.Rol.Cliente,
+            Ip = hostIp, Puerto = puerto, Retardo = retardo,
+            Vidas = vidas, Super = sup, Original = orig, PowerUp = pw, ClassicMusic = cm, Creditos = cred, Nivel = 1
+        };
+        Abierto = false;
+    }
+
+    void CancelarLobby() { lobby?.Dispose(); lobby = null; inicioNetListo = false; }
+
+    static string TxtCred(byte c) => c == 255 ? "INFINITE" : c.ToString();
+
+    List<Item> MenuNetSettings() => new()
+    {
+        new Item { Etiq = "PORT", Valor = () => NetCfg.Port.ToString(), Accion = d => { if (d == 0) return; NetCfg.Port = Math.Clamp(NetCfg.Port + d, 1, 65535); ConfiguracionNetplay.Guardar("Port", NetCfg.Port.ToString()); } },
+        new Item { Etiq = "INPUT DELAY", Valor = () => NetCfg.Delay.ToString(), Accion = d => { if (d == 0) return; NetCfg.Delay = Math.Clamp(NetCfg.Delay + d, 0, 4); ConfiguracionNetplay.Guardar("Delay", NetCfg.Delay.ToString()); } },
+        new Item { Etiq = "LIVES AT START", Valor = () => netVidas.ToString(), Accion = d => { if (d == 0) return; netVidas = Math.Clamp(netVidas + d, 1, 9); NetCfg.Lives = netVidas; ConfiguracionNetplay.Guardar("LivesAtStart", netVidas.ToString()); } },
+        new Item { Etiq = "SUPER MODE", Valor = () => netSuper ? "ON" : "OFF", Accion = d => { netSuper = !netSuper; NetCfg.SuperMode = netSuper; ConfiguracionNetplay.Guardar("SuperMode", netSuper ? "T" : "F"); } },
+        new Item { Etiq = "ORIGINAL MODE", Valor = () => netOriginal ? "ON" : "OFF", Accion = d => { netOriginal = !netOriginal; NetCfg.OriginalMode = netOriginal; ConfiguracionNetplay.Guardar("OriginalMode", netOriginal ? "T" : "F"); } },
+        new Item { Etiq = "POWER UP MODE", Valor = () => netPowerUp ? "ON" : "OFF", Accion = d => { netPowerUp = !netPowerUp; NetCfg.PowerUpMode = netPowerUp; ConfiguracionNetplay.Guardar("PowerUpMode", netPowerUp ? "T" : "F"); } },
+        new Item { Etiq = "CLASSIC MUSIC", Valor = () => netClassicMusic ? "ON" : "OFF", Accion = d => { netClassicMusic = !netClassicMusic; NetCfg.ClassicMusic = netClassicMusic; ConfiguracionNetplay.Guardar("ClassicMusic", netClassicMusic ? "T" : "F"); } },
+        new Item { Etiq = "CREDITS", Valor = () => TxtCred(netCreditos), Accion = d => { if (d == 0) d = 1; int v = netCreditos == 255 ? 10 : netCreditos; v = Math.Clamp(v + d, 1, 10); netCreditos = v == 10 ? (byte)255 : (byte)v; NetCfg.Credits = netCreditos; ConfiguracionNetplay.Guardar("Credits", ConfiguracionNetplay.CreditsTexto(netCreditos)); } },
+        new Item { Etiq = "INFO", Valor = () => "2P: HOST=P1 JOIN=P2", SoloLectura = true },
+    };
+
+    List<Item> MenuNetPlay(Menu settings)
+    {
+        var l = new List<Item>();
+        if (lobby == null || lobby.Estado == NetLobby.Fase.Inactivo || lobby.Estado == NetLobby.Fase.Error)
+        {
+            if (NetSesionActiva())
+            {
+                l.Add(new Item { Etiq = "STATUS", Valor = () => "ONLINE SESSION", SoloLectura = true });
+                l.Add(new Item { Etiq = "DISCONNECT", Accion = d => { if (d == 0) { pideDesconexionNet = true; Abierto = false; } } });
+                return l;
+            }
+            if (lobby != null && lobby.Estado == NetLobby.Fase.Error)
+            l.Add(new Item { Etiq = "STATUS", Valor = () => lobby.Mensaje, SoloLectura = true });
+            l.Add(new Item { Etiq = "CREATE ROOM", Accion = d => { if (d == 0) { lobby?.Dispose(); lobby = new NetLobby(); lobby.IniciarHost(NetCfg.Port, NetCfg.Delay, netVidas, netSuper, netOriginal, netPowerUp, netCreditos, netClassicMusic); actual.Sel = 0; } } });
+            l.Add(new Item { Etiq = "JOIN ROOM", Accion = d => { if (d == 0) { lobby?.Dispose(); lobby = new NetLobby(); lobby.IniciarBusqueda(NetCfg.Delay); actual.Sel = 0; } } });
+            l.Add(new Item { Etiq = "SETTINGS", Accion = d => { if (d == 0) { settings.Sel = 0; settings.Padre = actual; actual = settings; } } });
+            if (lobby != null && lobby.Estado == NetLobby.Fase.Error)
+                l.Add(new Item { Etiq = "CLEAR", Accion = d => { if (d == 0) { CancelarLobby(); actual.Sel = 0; } } });
+            return l;
+        }
+
+        if (lobby.Tipo == NetLobby.Modo.Host && lobby.Estado == NetLobby.Fase.Esperando)
+        {
+            l.Add(new Item { Etiq = "STATUS", Valor = () => "WAITING FOR PLAYER", SoloLectura = true });
+            l.Add(new Item { Etiq = "YOUR IP", Valor = NetLobby.IpLocal, SoloLectura = true });
+            l.Add(new Item { Etiq = "PORT", Valor = () => lobby.PuertoJuego.ToString(), SoloLectura = true });
+            l.Add(new Item { Etiq = "DELAY", Valor = () => lobby.Retardo.ToString(), SoloLectura = true });
+            l.Add(new Item { Etiq = "LIVES AT START", Valor = () => lobby.Vidas.ToString(), SoloLectura = true });
+            l.Add(new Item { Etiq = "SUPER MODE", Valor = () => lobby.Super ? "ON" : "OFF", SoloLectura = true });
+            l.Add(new Item { Etiq = "ORIGINAL MODE", Valor = () => lobby.Original ? "ON" : "OFF", SoloLectura = true });
+            l.Add(new Item { Etiq = "POWER UP MODE", Valor = () => lobby.PowerUp ? "ON" : "OFF", SoloLectura = true });
+            l.Add(new Item { Etiq = "CLASSIC MUSIC", Valor = () => lobby.ClassicMusic ? "ON" : "OFF", SoloLectura = true });
+            l.Add(new Item { Etiq = "CREDITS", Valor = () => TxtCred(lobby.Creditos), SoloLectura = true });
+            l.Add(new Item { Etiq = "CANCEL", Accion = d => { if (d == 0) { CancelarLobby(); actual.Sel = 0; } } });
+            return l;
+        }
+
+        if (lobby.Tipo == NetLobby.Modo.Buscar)
+        {
+            if (lobby.Estado == NetLobby.Fase.Buscando)
+            {
+                l.Add(new Item { Etiq = "STATUS", Valor = () => lobby.Mensaje.Length > 0 ? lobby.Mensaje : "SEARCHING...", SoloLectura = true });
+                var salas = lobby.Salas;
+                if (salas.Count == 0) l.Add(new Item { Etiq = "(NO ROOMS FOUND)", SoloLectura = true });
+                foreach (var s in salas)
+                {
+                    var sala = s;
+                    l.Add(new Item { Etiq = "ROOM " + sala.Texto, Accion = d => { if (d == 0) { lobby.Unirse(sala); actual.Sel = 0; } } });
+                }
+                l.Add(new Item { Etiq = "CANCEL", Accion = d => { if (d == 0) { CancelarLobby(); actual.Sel = 0; } } });
+                return l;
+            }
+            if (lobby.Estado == NetLobby.Fase.Conectando)
+            {
+                l.Add(new Item { Etiq = "STATUS", Valor = () => lobby.Mensaje, SoloLectura = true });
+                l.Add(new Item { Etiq = "CANCEL", Accion = d => { if (d == 0) { CancelarLobby(); actual.Sel = 0; } } });
+                return l;
+            }
+        }
+
+        if (lobby.Estado == NetLobby.Fase.Emparejado || lobby.Estado == NetLobby.Fase.Listo)
+        {
+            l.Add(new Item { Etiq = "STATUS", Valor = () => lobby.Estado == NetLobby.Fase.Listo ? "BOTH READY" : "ROOM READY", SoloLectura = true });
+            l.Add(new Item { Etiq = "PLAYER", Valor = () => lobby.Tipo == NetLobby.Modo.Host ? "P1 (HOST)" : "P2 (JOIN)", SoloLectura = true });
+            l.Add(new Item { Etiq = "LIVES AT START", Valor = () => lobby.Vidas.ToString(), SoloLectura = true });
+            l.Add(new Item { Etiq = "SUPER MODE", Valor = () => lobby.Super ? "ON" : "OFF", SoloLectura = true });
+            l.Add(new Item { Etiq = "ORIGINAL MODE", Valor = () => lobby.Original ? "ON" : "OFF", SoloLectura = true });
+            l.Add(new Item { Etiq = "POWER UP MODE", Valor = () => lobby.PowerUp ? "ON" : "OFF", SoloLectura = true });
+            l.Add(new Item { Etiq = "CLASSIC MUSIC", Valor = () => lobby.ClassicMusic ? "ON" : "OFF", SoloLectura = true });
+            l.Add(new Item { Etiq = "CREDITS", Valor = () => TxtCred(lobby.Creditos), SoloLectura = true });
+            l.Add(new Item { Etiq = "YOU READY", Valor = () => lobby.YoListo ? "YES" : "NO", Accion = d => { if (d == 0) lobby.MarcarListo(!lobby.YoListo); } });
+            l.Add(new Item { Etiq = "PARTNER READY", Valor = () => lobby.OtroListo ? "YES" : "NO", SoloLectura = true });
+            if (lobby.Estado == NetLobby.Fase.Listo) l.Add(new Item { Etiq = "STARTING", Valor = () => "STORY MODE...", SoloLectura = true });
+            l.Add(new Item { Etiq = "CANCEL", Accion = d => { if (d == 0) { CancelarLobby(); actual.Sel = 0; } } });
+            return l;
+        }
+
+        l.Add(new Item { Etiq = "STATUS", Valor = () => lobby.Mensaje.Length > 0 ? lobby.Mensaje : lobby.Estado.ToString().ToUpperInvariant(), SoloLectura = true });
+        l.Add(new Item { Etiq = "CANCEL", Accion = d => { if (d == 0) { CancelarLobby(); actual.Sel = 0; } } });
+        return l;
+    }
+
     void Avisar(string t) { aviso = t; avisoT = 150; }
 
     // ---- entrada (una vez por cuadro dibujado)
@@ -240,21 +420,50 @@ public sealed class Opciones
     public void Actualizar()
     {
         if (avisoT > 0 && --avisoT == 0) aviso = "";
+        // lobby listo: ambos confirmaron -> iniciar partida en linea (sin reiniciar el proceso)
+        if (lobby != null && lobby.Estado == NetLobby.Fase.Listo && !inicioNetListo)
+        {
+            inicioNetListo = true;
+            IniciarNetplay();
+            return;
+        }
+        if (capturandoTexto) { CapturandoTexto(); return; }
         if (capturando) { Capturando(); return; }
         if ((Raylib.IsKeyPressed(KeyboardKey.Tab) || Raylib.IsKeyPressed(KeyboardKey.Escape)) && actual.Bloqueado?.Invoke() == true) { Avisar("SET JUMP AND SHOOT"); return; }
-        if (Raylib.IsKeyPressed(KeyboardKey.Tab)) { Abierto = false; return; }   // TAB cierra desde cualquier submenu
+        if (Raylib.IsKeyPressed(KeyboardKey.Tab)) { CancelarLobby(); Abierto = false; return; }   // TAB cierra desde cualquier submenu
         if (Raylib.IsKeyPressed(KeyboardKey.Escape))
         {
-            if (actual.Padre == null) { Abierto = false; return; }
+            if (actual.Padre == null) { CancelarLobby(); Abierto = false; return; }
+            // si estamos en NET PLAY con lobby activo, cancelar lobby en vez de solo volver
+            if (actual.Titulo == "NET PLAY" && lobby != null) { CancelarLobby(); return; }
             actual = actual.Padre; return;
         }
         var items = actual.Items();
+        if (items.Count == 0) return;
         if (actual.Sel >= items.Count) actual.Sel = items.Count - 1;
         if (Pulso(KeyboardKey.Up)) actual.Sel = (actual.Sel + items.Count - 1) % items.Count;
         if (Pulso(KeyboardKey.Down)) actual.Sel = (actual.Sel + 1) % items.Count;
         if (Pulso(KeyboardKey.Left)) items[actual.Sel].Accion(-1);
         if (Pulso(KeyboardKey.Right)) items[actual.Sel].Accion(1);
         if (Raylib.IsKeyPressed(KeyboardKey.Enter) || Raylib.IsKeyPressed(KeyboardKey.KpEnter)) items[actual.Sel].Accion(0);
+    }
+
+    void CapturandoTexto()
+    {
+        if (Raylib.IsKeyPressed(KeyboardKey.Escape)) { capturandoTexto = false; textoOk = null; return; }
+        if (Raylib.IsKeyPressed(KeyboardKey.Enter) || Raylib.IsKeyPressed(KeyboardKey.KpEnter))
+        {
+            string v = textoBuf.Trim();
+            if (v.Length == 0) { capturandoTexto = false; textoOk = null; return; }
+            textoOk?.Invoke(v);
+            capturandoTexto = false; textoOk = null; return;
+        }
+        if (Raylib.IsKeyPressed(KeyboardKey.Backspace) && textoBuf.Length > 0) textoBuf = textoBuf[..^1];
+        for (int c; (c = Raylib.GetCharPressed()) != 0; )
+        {
+            if (textoBuf.Length >= 64) break;
+            if (c >= 32 && c <= 126) textoBuf += (char)c;
+        }
     }
 
     void Capturando()
@@ -394,12 +603,13 @@ public sealed class Opciones
                 Raylib.DrawRectangleRounded(rb, 0.3f, 6, new Color((byte)0x30, (byte)0x58, (byte)0xA0, (byte)170));
                 Raylib.DrawRectangle((int)rb.X, (int)(rb.Y + k), (int)MathF.Max(2, MathF.Round(k * 1.2f)), (int)(rb.Height - 2 * k), Amarillo);
             }
+            bool ro = items[i].SoloLectura;
             string izq = (sel ? "> " : "  ") + items[i].Etiq;
-            Texto(izq, tx, ty + dy, s, sel ? Amarillo : Blanco);
+            Texto(izq, tx, ty + dy, s, ro ? Tenue : (sel ? Amarillo : Blanco));
             string v = items[i].Valor();
             if (v.Length == 0) continue;
             v = Recortar(v, util - Ancho(izq, s) - 8 * s, s);
-            var cv = v == "ON" ? Verde : v == "OFF" ? Gris : sel ? Blanco : Celeste;
+            var cv = ro ? Tenue : (v == "ON" ? Verde : v == "OFF" ? Gris : sel ? Blanco : Celeste);
             Texto(v, tx + util - Ancho(v, s), ty + dy, s, cv);
         }
         ty += paso;
@@ -407,7 +617,51 @@ public sealed class Opciones
         else if (PideReinicio) Texto("RESTART TO APPLY", tx, ty + dy, s, Naranja);
         ty += paso;
         Raylib.DrawRectangle((int)(x0 + margen), (int)MathF.Round(ty - paso * 0.1f), (int)util, (int)fino, new Color((byte)0x80, (byte)0x80, (byte)0x80, (byte)90));
-        string ayuda = capturando ? "PRESS KEY  ESC CANCEL" : actual.Padre == null ? "ESC/TAB CLOSE  ENTER SELECT" : "ESC BACK TAB CLOSE L/R CHANGE";
+        string ayuda = capturandoTexto ? "TYPE  ENTER OK  ESC CANCEL" : capturando ? "PRESS KEY  ESC CANCEL" : actual.Padre == null ? "ESC/TAB CLOSE  ENTER SELECT" : "ESC BACK TAB CLOSE L/R CHANGE";
+        Texto(ayuda, tx, ty + dy, s, Tenue);
+    }
+
+    /// <summary>Dibuja un panel de overlay con el mismo estilo del menu (para estados de netplay).</summary>
+    public void DibujarPanel(Rectangle area, Mem m, string titulo, string[] etiquetas, int sel, string ayuda, string avisoLinea = "")
+    {
+        if (etiquetas == null || etiquetas.Length == 0) etiquetas = new[] { "" };
+        if (sel < 0) sel = 0; if (sel >= etiquetas.Length) sel = etiquetas.Length - 1;
+        float k = area.Height / Video.Alto;
+        int s = Math.Max(1, (int)MathF.Round(k));
+        Atlas(m);
+        int filas = etiquetas.Length + 5;
+        float ancho = PanelAncho * k, alto = (filas * Paso + 12) * k, paso = Paso * k, margen = 8 * k;
+        float x0 = area.X + (area.Width - ancho) / 2, y0 = area.Y + (area.Height - alto) / 2;
+        var rp = new Rectangle(MathF.Round(x0), MathF.Round(y0), MathF.Ceiling(ancho), MathF.Ceiling(alto));
+        float rad = 0.07f, fino = MathF.Max(1f, MathF.Round(k * 0.6f));
+        for (int sh = 3; sh >= 1; sh--)
+        {
+            float d = sh * k * 1.2f;
+            Raylib.DrawRectangleRounded(new Rectangle(rp.X + d, rp.Y + d, rp.Width, rp.Height), rad, 8, new Color((byte)0, (byte)0, (byte)0, (byte)38));
+        }
+        Raylib.DrawRectangleRounded(rp, rad, 8, new Color((byte)0, (byte)0, (byte)0, (byte)204));
+        Raylib.DrawRectangleRoundedLinesEx(rp, rad, 8, fino, new Color((byte)0x80, (byte)0xE0, (byte)255, (byte)150));
+        float tx = x0 + margen, ty = y0 + 6 * k, util = ancho - 2 * margen, dy = (paso - 8 * s) / 2 - k;
+        Texto(titulo, x0 + (ancho - Ancho(titulo, s)) / 2, ty + dy, s, Celeste);
+        float sepY = MathF.Round(ty + paso * 1.05f);
+        Raylib.DrawRectangle((int)(x0 + margen), (int)sepY, (int)util, (int)fino, new Color((byte)0x80, (byte)0xE0, (byte)255, (byte)120));
+        ty += 2 * paso;
+        for (int i = 0; i < etiquetas.Length; i++, ty += paso)
+        {
+            bool esSel = i == sel;
+            if (esSel)
+            {
+                var rb = new Rectangle(MathF.Round(x0 + margen * 0.5f), MathF.Round(ty - k), MathF.Round(ancho - margen), MathF.Round(paso));
+                Raylib.DrawRectangleRounded(rb, 0.3f, 6, new Color((byte)0x30, (byte)0x58, (byte)0xA0, (byte)170));
+                Raylib.DrawRectangle((int)rb.X, (int)(rb.Y + k), (int)MathF.Max(2, MathF.Round(k * 1.2f)), (int)(rb.Height - 2 * k), Amarillo);
+            }
+            string izq = (esSel ? "> " : "  ") + (etiquetas[i] ?? "");
+            Texto(izq, tx, ty + dy, s, esSel ? Amarillo : Blanco);
+        }
+        ty += paso;
+        if (!string.IsNullOrEmpty(avisoLinea)) Texto(avisoLinea, tx, ty + dy, s, Rojo);
+        ty += paso;
+        Raylib.DrawRectangle((int)(x0 + margen), (int)MathF.Round(ty - paso * 0.1f), (int)util, (int)fino, new Color((byte)0x80, (byte)0x80, (byte)0x80, (byte)90));
         Texto(ayuda, tx, ty + dy, s, Tenue);
     }
 }

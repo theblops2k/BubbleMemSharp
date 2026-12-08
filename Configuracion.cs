@@ -13,6 +13,7 @@ namespace BubbleMemories.Port;
 ///   MusicVolume     (def. 80): 0..100, musica (volumen de secuencia 0x86 del anillo; Audio.cs). Mismas reglas.
 ///   LivesAtStart    (def. 3): 1..99, vidas B(0x40821A + p) al entrar el jugador (0x10E0A / 0x10C66). 3 = el valor del juego (DIP L(0x4001B4) bits 19..18 + 1).
 ///                   Fuera de rango o invalido: 3.
+///   ClassicMusic    (def. F): T = en modo Historia usa la musica de WorldIntroScene() y RoundMusic() del modo Practica. F = comportamiento original.
 ///   SuperMode       (def. F): T = codigo "SUPER MODE" del titulo ya puesto (W(0x40712C) != 0, 0x1C23E / 0x7740): al elegir modo aparece el
 ///                   segundo menu (normal / Super, 0xAA916) que suma 2 al mundo W(0x40C240).
 ///   OriginalMode    (def. F): T = codigo "ORIGINAL GAME" del titulo ya puesto (B(0x4080A0) = 0xFF, 0x1C352): la puerta de plata 0x159 sale aunque
@@ -38,6 +39,7 @@ public sealed class Configuracion
     public int SoundVolume = 80;
     public int MusicVolume = 80;
     public int LivesAtStart = 3;
+    public bool ClassicMusic = false;
     public bool SuperMode = false;
     public bool OriginalMode = false;
     public bool PowerUpMode = false;
@@ -53,12 +55,23 @@ public sealed class Configuracion
     /// <summary>SHOWFPS (def. F): T = FPS de dibujo en el titulo (ventana) o arriba a la izquierda (pantalla completa). Solo ventana.</summary>
     public bool ShowFps = false;
 
+    // --- Net Play (LAN, lockstep). Se configuran desde el menu OPCIONES > NET PLAY; al iniciar sesion el juego se reinicia con --net-host/--net-join.
+    /// <summary>OFF, HOST o JOIN.</summary>
+    public string NetMode = "OFF";
+    /// <summary>IP del host al que unirse (modo JOIN).</summary>
+    public string NetIP = "127.0.0.1";
+    /// <summary>Puerto UDP (HOST y JOIN).</summary>
+    public int NetPort = 7000;
+    /// <summary>Retardo de entrada en frames (0..4). En LAN se recomienda 2.</summary>
+    public int NetDelay = 2;
+
     /// <summary>Contenido del archivo que crea --ventana si no existe (y valor de cada clave que falte).</summary>
     public static readonly (string Clave, string Valor)[] Plantilla =
     {
         ("BlackBackground", "F"), ("WaitAMoment", "F"), ("SoundVolume", "80"), ("MusicVolume", "80"),
-        ("LivesAtStart", "3"), ("SuperMode", "F"), ("OriginalMode", "F"), ("PowerUpMode", "F"), ("FourPlayers", "F"),
+        ("LivesAtStart", "3"), ("ClassicMusic", "F"), ("SuperMode", "F"), ("OriginalMode", "F"), ("PowerUpMode", "F"), ("FourPlayers", "F"),
         ("FullScreen", "NO"), ("Fps", "60"), ("PlayerReady", "F"), ("SHOWFPS", "F"),
+        ("NetMode", "OFF"), ("NetIP", "127.0.0.1"), ("NetPort", "7000"), ("NetDelay", "2"),
     };
 
     public static Configuracion Leer() => Leer(Path.Combine(AppContext.BaseDirectory, Archivo));
@@ -123,6 +136,7 @@ public sealed class Configuracion
             if (clave.Equals("SoundVolume", StringComparison.OrdinalIgnoreCase)) { c.SoundVolume = Entero(linea[(i + 1)..], 0, 100, 80); continue; }
             if (clave.Equals("MusicVolume", StringComparison.OrdinalIgnoreCase)) { c.MusicVolume = Entero(linea[(i + 1)..], 0, 100, 80); continue; }
             if (clave.Equals("LivesAtStart", StringComparison.OrdinalIgnoreCase)) { c.LivesAtStart = Entero(linea[(i + 1)..], 1, 99, 3); continue; }
+            if (clave.Equals("ClassicMusic", StringComparison.OrdinalIgnoreCase)) { bool? vcm = Booleano(linea[(i + 1)..]); if (vcm != null) c.ClassicMusic = vcm.Value; continue; }
             if (clave.Equals("Fps", StringComparison.OrdinalIgnoreCase)) { c.Fps = Entero(linea[(i + 1)..], FpsMin, FpsMax, 60); continue; }
             if (clave.Equals("FullScreen", StringComparison.OrdinalIgnoreCase))
             {
@@ -131,6 +145,10 @@ public sealed class Configuracion
                 else Console.WriteLine("FullScreen desconocido '" + fs + "': se usa NO");
                 continue;
             }
+            if (clave.Equals("NetMode", StringComparison.OrdinalIgnoreCase)) { string m = linea[(i + 1)..].Trim().ToUpperInvariant(); if (m == "OFF" || m == "HOST" || m == "JOIN") c.NetMode = m; continue; }
+            if (clave.Equals("NetIP", StringComparison.OrdinalIgnoreCase)) { string ip = linea[(i + 1)..].Trim(); if (ip.Length > 0) c.NetIP = ip; continue; }
+            if (clave.Equals("NetPort", StringComparison.OrdinalIgnoreCase)) { c.NetPort = Entero(linea[(i + 1)..], 1, 65535, 7000); continue; }
+            if (clave.Equals("NetDelay", StringComparison.OrdinalIgnoreCase)) { c.NetDelay = Entero(linea[(i + 1)..], 0, 4, 2); continue; }
             bool? v = Booleano(linea[(i + 1)..]);
             if (v == null) continue;
             if (clave.Equals("WaitAMoment", StringComparison.OrdinalIgnoreCase)) c.WaitAMoment = v.Value;
@@ -153,9 +171,12 @@ public sealed class Configuracion
             case "soundvolume": case "musicvolume": return Entero(valor, 0, 100, -1) >= 0;
             case "livesatstart": return Entero(valor, 1, 99, -1) >= 0;
             case "fps": return Entero(valor, FpsMin, FpsMax, -1) >= 0;
+            case "netport": return Entero(valor, 1, 65535, -1) >= 0;
+            case "netdelay": return Entero(valor, 0, 4, -1) >= 0;
             case "language": { string l = valor.Trim().ToLowerInvariant(); return l == "english" || l == "spanish"; }
             case "fullscreen": { string f = valor.Trim().ToUpperInvariant(); return f == "NO" || f == "ORIGINAL" || f == "WIDESCREEN"; }
-            case "waitamoment": case "blackbackground": case "supermode": case "originalmode": case "powerupmode": case "fourplayers": case "playerready": case "showfps":
+            case "netmode": { string m = valor.Trim().ToUpperInvariant(); return m == "OFF" || m == "HOST" || m == "JOIN"; }
+            case "waitamoment": case "blackbackground": case "supermode": case "originalmode": case "powerupmode": case "fourplayers": case "playerready": case "showfps": case "classicmusic":
                 return Booleano(valor) != null;
             default: return null;
         }

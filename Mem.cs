@@ -40,4 +40,10 @@ public sealed class Mem
         for (int i = 0; i < n; i++) o[i] = B(a + (uint)i);
         return o;
     }
+
+    /// <summary>Borra toda la RAM (paginas fuera de la ROM) para dejar un estado limpio.</summary>
+    public void LimpiarRam()
+    {
+        for (int i = 0; i < pag.Length; i++) if (i * 0x10000 >= RomSize) pag[i] = null;
+    }
 }

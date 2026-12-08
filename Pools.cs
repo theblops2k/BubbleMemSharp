@@ -16,6 +16,8 @@ public sealed class Pools
 
     public Pools(Mem mem) { m = mem; }
 
+    public void Reset() => vivas.Clear();
+
     /// <summary>Asocia la direccion de entrada de una tarea de pool con su traduccion (recibe la direccion de su ranura, a6).</summary>
     public void Registrar(uint direccion, Func<uint, IEnumerator<(int, uint)>> tarea) => rutinas[direccion] = tarea;
 

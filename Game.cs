@@ -187,6 +187,10 @@ public sealed class Game
     {
         escenaListo = false;                               // PlayerReady (toque port): sin leyendas hasta la proxima seleccion de modo
         FondoIntro = false; FondoModo = false; FondoTitulo = false; FondoTutorial = false; FondoRecords = false; FondoGameOver = false; FondoGameOverPeriodico = false; enBucleRonda = false; IntroTaito = false;
+        M.LimpiarRam();
+        M.B(0x40023C, 0xFF); foreach (uint a in new uint[] { 0x400242, 0x400246, 0x40024A, 0x40024E }) M.B(a, 0x1E);   // 0x103F78: monedas
+        if (eepromImg != null) for (int i = 0; i < 128; i++) M.B(0x4001A0 + (uint)i, eepromImg[i ^ 1]);
+        S.Reset(); P.Reset();
         M.W(0x40012C, 0x100); M.W(0x40012A, 0);            // A040(0x100)
         // Del reset de video (system_reinit, 0x100224); PENDIENTE: el resto del reset
         for (uint k = 0; k < 0x2000; k++) M.L(0x440000 + 4 * k, M.L(0x1194B2 + 4 * k));   // palette_load_base (0x104EB6): toda la paleta
@@ -511,9 +515,19 @@ public sealed class Game
     public bool ModoOriginal;
     /// <summary>PowerUpMode=T: como el codigo "POWER UP" del titulo (0x1C2E6): B(0x4080A5) = 0xFF al empezar la sesion (0x1C312: st ($a5,A5)).</summary>
     public bool ModoPowerUp;
+    /// <summary>ClassicMusic=T (Bubblememories.cfg): en modo Historia usa la musica de WorldIntroScene() y RoundMusic() del modo Practica. Rutas especiales sin cambios.</summary>
+    public bool ClassicMusic;
     /// <summary>--level N (solo --ventana; toque del port): la primera partida real empieza en la ronda N (W(0x40C23E) = N - 1) tras la intro de mundo.
     /// 0 = sin cambios. Si N pasa el largo de la lista de rondas del modo elegido (L(0x1C6D4 + 4 * W(0x40C240)), 0xFFFF al final) se ignora.</summary>
     public int NivelInicial;
+    /// <summary>Net Play (toque del port): al iniciar sesion en linea, salta PushStart/ModeSelect y entra directo a historia (2P, P1+P2). Se consume una vez.</summary>
+    public bool NetAutoHistoria;
+    /// <summary>Net Play (toque del port): hay una sesion de netplay en curso (reinicio online tras game over).</summary>
+    public bool NetSesionEnCurso;
+    /// <summary>Net Play: auto-recorrer la secuencia PushStart/ModeSelect/WorldIntro (inicio de sesion o reinicio ya disparado).</summary>
+    public bool NetAutoSecuencia;
+    /// <summary>Net Play: muestra "CREATING MATCH" mientras se recorre automaticamente la secuencia hasta WorldIntro.</summary>
+    public bool NetCreandoPartida;
     /// <summary>--puerta [3|4] (solo --ventana; herramienta de prueba del port, toca la RAM emulada): mientras haya una puerta viva en el pool de items
     /// 0x404508 (0x156 dorada de la ronda 70, estado 0x0B, ItemCreate(0xD1, 0xA0) + 5 = (X 0xA0, Y 0xD6); 0x159 a la sala secreta, estado 0x0C,
     /// (X, Y) = (B(L(0x40EAF0) + 2) * 8, B(+3) * 8 + 5)), P3 y / o P4 (si estan en la ronda) se ponen cada frame en su (X, Y) hasta que la tome
@@ -2411,6 +2425,22 @@ public sealed class Game
         yield return 1;
         for (; ; )
         {
+            if (NetSesionEnCurso && M.B(0x408241) != 0)
+            {
+                // online: el host (F1/P1) reinicia para ambos -> recorre la secuencia de modo historia automaticamente
+                NetCreandoPartida = true;
+                M.W(0x400222, Math.Max(M.W(0x400222), (ushort)2));
+                if (M.B(0x40B09C) == 0) { M.W(0x400222, (ushort)Math.Max(M.W(0x400222), (ushort)1)); if (M.W(0x400222) > 0) M.W(0x400222, (ushort)(M.W(0x400222) - 1)); PlayerJoin(0); }
+                if (M.B(0x40B09D) == 0) { if (M.W(0x400222) > 0) M.W(0x400222, (ushort)(M.W(0x400222) - 1)); PlayerJoin(1); }
+                if (M.W(0x40B09C) != 0 && M.B(0x40B09D) != 0) { NetAutoSecuencia = false; break; }
+            }
+            else if (NetSesionEnCurso && NetAutoSecuencia)
+            {
+                M.W(0x400222, Math.Max(M.W(0x400222), (ushort)2));
+                if (M.B(0x40B09C) == 0) { M.W(0x400222, (ushort)Math.Max(M.W(0x400222), (ushort)1)); if (M.W(0x400222) > 0) M.W(0x400222, (ushort)(M.W(0x400222) - 1)); PlayerJoin(0); }
+                if (M.B(0x40B09D) == 0) { if (M.W(0x400222) > 0) M.W(0x400222, (ushort)(M.W(0x400222) - 1)); PlayerJoin(1); }
+                if (M.W(0x40B09C) != 0 && M.B(0x40B09D) != 0) { NetAutoSecuencia = false; break; }
+            }
             if (M.W(0x400222) != 0)
             {
                 if (((M.L(0x4001AA) >> 18) & 7) == 0)
@@ -2563,6 +2593,12 @@ public sealed class Game
 
     IEnumerable<int> ModeSelectScene()
     {
+        if (NetAutoHistoria && !NetSesionEnCurso)
+        {
+            NetAutoHistoria = false;
+            M.W(0x40C240, 0);
+            yield break;
+        }
         escenaListo = true;                                // PlayerReady (toque port): leyendas "Player N Ready!" (PintarLeyendasListo)
         LayerClear610000(); M.L(0x40027C, 0); M.L(0x400290, 0);
         TilemapDraw(-1, 0, 0x9E, 0x70F50, 0, 0, 0x610000);
@@ -2587,9 +2623,16 @@ public sealed class Game
         for (; ; )
         {
             yield return 1;
-            MenuJoin(); MenuFrame(false); MenuButton(0x40B13C, 0xAB2E2);
+            MenuJoin(); MenuFrame(false);
+            if (NetSesionEnCurso)
+            {
+                M.W(0x40B132, 0x8000);
+                if (M.B(0x40B13C) == 0 && (short)M.W(0x40B12E) > 0) { M.W(0x40B12E, 0); M.B(0x40B13C, 0xFF); P.Spawn(0xAB2E2, 0x413030); }
+            }
+            MenuButton(0x40B13C, 0xAB2E2);
             if (MenuCountdown(false)) break;
         }
+        if (NetSesionEnCurso) M.W(0x40B132, 0x8000);
         M.W(0x40C240, (ushort)MenuSide());                 // 0xAA8FC
         if (M.W(0x40712C) != 0)
         {
@@ -2603,9 +2646,16 @@ public sealed class Game
             for (; ; )
             {
                 yield return 1;
-                MenuJoin(); MenuFrame(true); MenuButton(0x40B13D, 0xAB31C);
+                MenuJoin(); MenuFrame(true);
+                if (NetSesionEnCurso)
+                {
+                    M.W(0x40B132, ModoSuper ? (ushort)0x0000 : (ushort)0x8000);
+                    if (M.B(0x40B13D) == 0 && (short)M.W(0x40B12E) > 0) { M.W(0x40B12E, 0); M.B(0x40B13D, 0xFF); P.Spawn(0xAB31C, 0x413030); }
+                }
+                MenuButton(0x40B13D, 0xAB31C);
                 if (MenuCountdown(true)) break;
             }
+            if (NetSesionEnCurso) M.W(0x40B132, ModoSuper ? (ushort)0x0000 : (ushort)0x8000);
             int d0 = MenuSide();                           // 0xAA9DC
             M.W(0x40712C, (ushort)d0); M.W(0x40C240, (ushort)(M.W(0x40C240) + 2 * d0));
         }
@@ -2770,7 +2820,8 @@ public sealed class Game
     {
         int tipo = M.B(0x2E504u + M.W(0x40C240)) == 0 ? -1 : 0;
         escenaListo = true;                                // PlayerReady (toque port): pre-nivel 1 (personajes girando)
-        if (M.B(0x407144) != 0 || M.B(0x4081B0) == 0) { M.W(0x40B03C, M.W((uint)(0xA8300 + 2 * tipo))); Music(); }   // 0xA82C2 (+ 0x1BFA2 en 0xA82F6)
+        int tipoMusica = (ClassicMusic && tipo == -1) ? 0 : tipo;   // ClassicMusic=T: en Historia usa la musica de intro de Practica
+        if (M.B(0x407144) != 0 || M.B(0x4081B0) == 0) { M.W(0x40B03C, M.W((uint)(0xA8300 + 2 * tipoMusica))); Music(); }   // 0xA82C2 (+ 0x1BFA2 en 0xA82F6)
         M.L(0x40B070, 0); M.L(0x40B074, 0); M.L(0x40B078, 0x7FFFFFFF); M.W(0x40B082, 0x400); M.W(0x40B080, 0xCF80); M.L(0x40B088, 0);
         M.W(0x40B08C, 0x230); M.W(0x40B090, 0); M.W(0x40B092, 0); M.W(0x40B094, 0xA0); M.L(0x40B084, 0x2000000);
         P.Init(0, 0x40, 0, 0x413030); S.Spawn(0x48F0, 1, 7);
@@ -3455,11 +3506,14 @@ public sealed class Game
     {
         bool macro = M.B(0x407144) != 0 || M.B(0x4081B0) == 0;
         if (M.B(0x407141) != 0) return;
+        ushort musicaRonda = M.W(0x408070);
+        if (ClassicMusic && M.B(0x2E504u + M.W(0x40C240)) == 0)   // ClassicMusic=T: en Historia usa la musica de ronda de Practica
+            musicaRonda = M.W(M.L(0x94AE + 4u * (ushort)(M.W(0x40C240) | 1)));
         if (M.B(0x40809D) == 0)
         {
             if (M.B(0x4080A7) != 0) { if (macro) { M.W(0x40B03C, 0x9B); Music(); } return; }   // 0x9508
-            if (M.B(0x40C250) == 0 && M.W(0x408070) == M.W(0x40B038) && M.B(0x4080A6) == 0) return;   // 0x94F0..0x9504
-            if (macro) { M.W(0x40B03C, M.W(0x408070)); Music(); }   // 0x9522
+            if (M.B(0x40C250) == 0 && musicaRonda == M.W(0x40B038) && M.B(0x4080A6) == 0) return;   // 0x94F0..0x9504
+            if (macro) { M.W(0x40B03C, musicaRonda); Music(); }   // 0x9522
         }
         M.W(0x40B064, 4); M.W(0x40B062, M.W(0x408076));    // 0x953A
     }
@@ -4013,8 +4067,22 @@ public sealed class Game
         if (ModoOriginal) M.B(0x4080A0, 0xFF);             // OriginalMode=T (solo --ventana): codigo ORIGINAL GAME ya puesto (0x1C352)
         if (ModoPowerUp) M.B(0x4080A5, 0xFF);              // PowerUpMode=T (solo --ventana): codigo POWER UP ya puesto (0x1C312: st ($a5,A5))
         M.W(0x408022, 0x400); M.W(0x408038, 0);
-        foreach (int w in PushStartScene()) yield return w;
-        foreach (int w in ModeSelectScene()) yield return w;   // 0xAA760
+        if (NetAutoHistoria && !NetSesionEnCurso)
+        {
+            NetAutoHistoria = false;
+            // 2 jugadores listos para modo historia online: omite pantallas de inicio y seleccion de modo
+            M.B(0x407139, 2); M.B(0x407143, 0);
+            M.W(0x400222, Math.Max(M.W(0x400222), (ushort)2));
+            for (uint j = 0; j < 2; j++) PlayerJoin(j);
+            M.W(0x40C240, 0); // historia
+            LayerClear610000(); PivotClear();
+            yield return 1;
+        }
+        else
+        {
+            foreach (int w in PushStartScene()) yield return w;
+            foreach (int w in ModeSelectScene()) yield return w;   // 0xAA760
+        }
         M.B(0x407140, 0xFF); M.L(0x407110, 0);             // 0x40D6
         if (M.B(0xC5F6u + M.B(0x408018)) == 0) M.W(0x408018, 0);
         if (M.B(0xC5F6u + M.B(0x40801A)) == 0) M.W(0x40801A, 0);
@@ -4033,6 +4101,7 @@ public sealed class Game
         LineRamPatchOne(M.L(0x6E66), 0x201);               // 0xC0D20 -> 0x6C8A
         yield return 2;
         M.L(0x40C242, M.L(0x1C6D4 + 4u * M.W(0x40C240)));  // 0xC0FAC
+        if (NetSesionEnCurso) NetCreandoPartida = false;
         if (M.B(0x40C23C) == 0) foreach (int w in WorldIntroScene()) yield return w;   // 0xA78CA
         uint mundo = M.W(0x40C240);
         LineRamPatchList(0x8EFA, 0x200); LineRamPatchList(0x8F0C, 0x700); LineRamPatchList(0x8F0C, 0x701);   // 0x8EA2
@@ -18914,7 +18983,6 @@ public sealed class Game
                 {
                     if ((Rand() & 0x3FFF) == 0)             // 0x1ADFE: burbuja de pocion (0x17280 tipo 0x7B -> 0x1A57E)
                     {
-                        if (!CuatroJugadores) throw new NotImplementedException("agujeros: burbuja tipo 0x7B (0x1ADFE)");   // FourPlayers=F: como antes de 4 jugadores
                         PotionBubbleSpawn(x, y, e2);
                         M.L(cont, 0);
                         M.L(cont, M.L(cont) + M.L(0x407FF0));   // 0x1AF8C
@@ -22761,10 +22829,12 @@ public sealed class Game
         RankingDrawStory(); RankingDrawPractice();          // (0xCB6BC, llamada antes, es solo rts)
     }
 
+    byte[]? eepromImg;
     /// <summary>Imagen de la EEPROM (archivo nvram de MAME, 128 bytes) a su copia en RAM 0x4001A0..0x40021F; en el archivo cada palabra
     /// tiene los bytes cruzados. PENDIENTE: lectura serie real y comprobacion (rutinas 0x103xxx).</summary>
     public void CargarEeprom(byte[] e)
     {
+        eepromImg = (byte[])e.Clone();
         for (int i = 0; i < 128; i++) M.B(0x4001A0 + (uint)i, e[i ^ 1]);
     }
 

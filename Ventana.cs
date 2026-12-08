@@ -9,7 +9,7 @@ public static class Ventana
     /// <summary>frames = 0: hasta cerrar la ventana; otro valor: se cierra sola tras esa cantidad de frames (para pruebas).</summary>
     /// <summary>trasFrame (solo prueba, p. ej. --forzaritem): se llama tras cada g.Frame(); null = sin cambios.</summary>
     /// <summary>fondoNegro (BlackBackground=T de Bubblememories.cfg): no dibuja la capa 0 mientras tenga el fondo de la ronda.</summary>
-    public static void Correr(Game g, int escala = 3, int frames = 0, Action<Game>? trasFrame = null, bool fondoNegro = false, byte[]? sprites = null, int volumenEfectos = 100, int volumenMusica = 100, DatosJuego? datos = null, string fullScreen = "NO", int fps = 60, bool showFps = false)
+    public static void Correr(Game g, int escala = 3, int frames = 0, Action<Game>? trasFrame = null, bool fondoNegro = false, byte[]? sprites = null, int volumenEfectos = 100, int volumenMusica = 100, DatosJuego? datos = null, string fullScreen = "NO", int fps = 60, bool showFps = false, Netplay.Rol netRol = Netplay.Rol.Ninguno, string netIp = "127.0.0.1", int netPuerto = 7000, int netDelay = 2, bool netAuto = false)
     {
         // fullScreen (FullScreen de Bubblememories.cfg): NO = ventana escala x Video.Ancho/Alto; ORIGINAL = pantalla completa con barras negras
         // y relacion de aspecto original (escala proporcional); WIDESCREEN = igual que ORIGINAL, pero en los niveles las barras laterales se
@@ -31,15 +31,14 @@ public static class Ventana
         // ORIGINAL + T: se fija tras abrir la ventana (hace falta el tamano real de la pantalla), ver abajo
         g.PanelesLaterales = ancha; v.SpritesLaterales = ancha && g.CuatroJugadores;
         // Audio (solo ventana): placa de sonido emulada (Audio.cs). Si no se puede crear, el juego sigue sin sonido.
-        Audio? audio = null;
+        AudioNativo? audio = null;
         // WAV pre-renderizados (Filesudio junto al ejecutable; los que falten se renderizan en segundo plano): efectos y musica fija
         // en buses propios sumados a la placa emulada, que sigue con lo dinamico y con lo que todavia no tenga WAV.
         // Va ANTES de la ventana principal: si faltan WAV, IniciarWav usa ProgresoWav ("Extrayendo...", quiza ya abierta por Arranque);
         // si el usuario la cierra, se cancela y no se abre el juego.
         try
         {
-            audio = new Audio(g.M, datos) { VolumenEfectos = volumenEfectos, VolumenMusica = volumenMusica };
-            if (!audio.IniciarWav(null, datos?.Programa, ventanaProgreso: true)) { audio.Dispose(); ProgresoWav.Cerrar(); Game.Puertos = null; return; }
+            audio = new AudioNativo(g.M, datos) { VolumenEfectos = volumenEfectos, VolumenMusica = volumenMusica };   // 00127: SoundNative en vivo, sin WAV
             audio.Abrir();
         }
         catch (Exception e) { Console.WriteLine("audio desactivado: " + e.Message); audio?.Dispose(); audio = null; }
@@ -47,6 +46,18 @@ public static class Ventana
         Raylib.SetTraceLogLevel(TraceLogLevel.Warning);
         // ORIGINAL / NO + T: la ventana inicial ya nace con la franja: (Ancho + 2 * Franja) x escala de ancho
         Raylib.InitWindow((Video.Ancho + (franja ? 2 * Franja : 0)) * escala, Video.Alto * escala, showFps ? "Bubble Memories PC - 0 Fps" : "Bubble Memories PC");
+        try
+        {
+            string ico = Path.Combine(AppContext.BaseDirectory, "Icono", "dragon.png");
+            if (!File.Exists(ico)) ico = Path.Combine(AppContext.BaseDirectory, "Icono", "dragon.ico");
+            if (File.Exists(ico))
+            {
+                var imgIco = Raylib.LoadImage(ico);
+                Raylib.SetWindowIcon(imgIco);
+                Raylib.UnloadImage(imgIco);
+            }
+        }
+        catch { }
         Raylib.SetExitKey(KeyboardKey.Null);               // ESCAPE ya no cierra el juego (lo usa el menu de Opciones); la ventana se cierra con su boton
         if (completa) Raylib.ToggleBorderlessWindowed();   // pantalla completa sin cambiar la resolucion del monitor
         // ORIGINAL + T: hay lugar si cada barra (sw - Ancho * k) / 2 alcanza Franja * k, con k = min(sw / Ancho, sh / Alto) de la pantalla real.
@@ -83,6 +94,58 @@ public static class Ventana
         // Audio.Ajuste corrige la deriva entre el reloj del juego y el de la placa de audio (+-0,3 ms por cuadro como mucho).
         Raylib.SetTargetFPS(0);
         string? fallaAudio = null;
+        bool arranqueNegro = !g.MostrarWaitAMoment;
+        // Net Play (lockstep LAN): fuerza 60 fps de logica para mantener la sincronizacion por frames.
+        Netplay? net = null;
+        bool autoActivo = net != null && netAuto;
+        int autoFin = -1;
+        byte netCreditosInf = 0; // 255 = infinito
+        bool netSesionActiva = netRol != Netplay.Rol.Ninguno || netAuto;
+        Netplay.Rol netRolActual = netRol;
+        int netDescSel = 0; // 0=RETRY, 1=CANCEL
+        void ReiniciarAudio()
+        {
+            if (audio == null) return;
+            try
+            {
+                var ve = audio.VolumenEfectos; var vm = audio.VolumenMusica;
+                audio.Dispose();
+                var a = new AudioNativo(g.M, datos) { VolumenEfectos = ve, VolumenMusica = vm };
+                a.Abrir();
+                audio = a;
+            }
+            catch (Exception e) { Console.WriteLine("audio: " + e.Message); audio?.Dispose(); audio = null; }
+        }
+        void IniciarNetSesion(Opciones.NetInicio p)
+        {
+            net?.Dispose(); net = null;
+            g.Reset();
+            ReiniciarAudio();
+            g.VidasAlEntrar = p.Vidas; g.ModoSuper = p.Super; g.ModoOriginal = p.Original; g.ModoPowerUp = p.PowerUp; g.ClassicMusic = p.ClassicMusic;
+            g.NivelInicial = p.Nivel; g.NetAutoHistoria = false; g.NetSesionEnCurso = true; g.NetAutoSecuencia = true; g.NetCreandoPartida = true;
+            netCreditosInf = p.Creditos;
+            ushort cred = p.Creditos == 255 ? (ushort)9 : (ushort)Math.Clamp((int)p.Creditos, 1, 9);
+            g.M.W(0x400222, cred); g.M.W(0x400220, cred);
+            netRolActual = p.Rol;
+            try { net = new Netplay(p.Rol, p.Ip, p.Puerto, p.Retardo); net.PrepararArranque(); }
+            catch (Exception e) { Console.WriteLine("netplay: " + e.Message); net?.Dispose(); net = null; netSesionActiva = false; autoActivo = false; g.NetSesionEnCurso = false; return; }
+            autoActivo = true; autoFin = -1; netSesionActiva = true; netDescSel = 0; fps = 60;
+            arranqueNegro = !g.MostrarWaitAMoment;
+        }
+        byte[] AutoInput(int simFrame)
+        {
+            var p = new byte[32]; Array.Fill(p, (byte)0xFF);
+            // solo start para confirmar/entrar; sin salto/disparo para no controlar a los personajes
+            bool start = simFrame >= 30 && simFrame < 2400 && ((simFrame / 20) % 2 == 0);
+            if (start) p[0x02] &= 0xEF;
+            return p;
+        }
+        if (netRol != Netplay.Rol.Ninguno)
+        {
+            try { net = new Netplay(netRol, netIp, netPuerto, netDelay); net.PrepararArranque(); netRolActual = net.Papel; }
+            catch (Exception e) { Console.WriteLine("netplay: " + e.Message); net?.Dispose(); net = null; netSesionActiva = false; autoActivo = false; }
+            if (net != null) fps = 60;
+        }
         Image img = Raylib.GenImageColor(Video.Ancho, Video.Alto, Color.Black);
         Texture2D tex = Raylib.LoadTextureFromImage(img);
         Raylib.UnloadImage(img);
@@ -97,8 +160,7 @@ public static class Ventana
         int fpsMostrado = 0;   // SHOWFPS: cuadros dibujados en el ultimo segundo (Contar), el mismo valor del titulo
         double plazo = Raylib.GetTime();
         // WaitAMoment=F: sin la cuenta, el cartel CREDIT (0x401808, que HudTask 0x1BB50 muestra mientras B(0x407139) = 0) se veria 1 cuadro antes
-        // de la animacion previa al logo. Se muestra negro hasta la pasada en que B(0x407139) deja de ser 0 (incluida). Solo pantalla: la RAM no cambia.
-        bool arranqueNegro = !g.MostrarWaitAMoment;
+        // de la animacion previa al logo. Se muestra negro hasta la pasada en que B(0x407139) deja de ser 0 (incluida). Solo pantalla: la RAM no cambia. (arranqueNegro ya inicializado)
         void Contar()
         {
             cuadros++;
@@ -113,10 +175,8 @@ public static class Ventana
         // Una pasada de logica (60 Hz). F8 (ayuda de prueba, solo ventana): B(0x408091)=1 entre pasadas, como las sondas (EV-057/EV-128).
         // 0x1601C: con B(91)!=0 cuenta W(0x408020) hasta 0x190 y pone B(0x408090)=1 -> fin de ronda normal.
         // Devuelve "negro" de la pasada (arranque sin WaitAMoment, ver arriba).
-        bool Pasada(bool pulsoMoneda, bool f8)
+        bool PasoSim()
         {
-            Game.Puertos = LeerPuertos(pulsoMoneda);
-            if (f8) g.M.B(0x408091, 1);
             g.Frame();
             trasFrame?.Invoke(g);
             v.LateralesIntro = ancha && g.FondoIntro;                // WIDESCREEN + pre-nivel 1: sprites en las barras encima del fondo extendido
@@ -127,8 +187,44 @@ public static class Ventana
             if (arranqueNegro && g.M.B(0x407139) != 0) arranqueNegro = false;
             return ng;
         }
-        var op = new Opciones { EnPartida = () => g.EnPartida };   // Menu de Opciones (Opciones.cs), ver Menu() mas abajo
-        void Presentar(bool negro, bool menu)
+        bool netEsperando = false;
+        bool Pasada(bool pulsoMoneda, bool f8)
+        {
+            if (netCreditosInf == 255) { g.M.W(0x400222, 9); g.M.W(0x400220, 9); }
+            byte[] fis = LeerPuertos(pulsoMoneda);
+            if (net != null)
+            {
+                // auto-inicio: inyecta entradas para entrar directo al modo historia
+                if (autoActivo)
+                {
+                    int sf = net.Frame;
+                    fis = AutoInput(sf);
+                    // soltar en cuanto comienza la ronda jugable (evita inputs automaticos sobre los personajes)
+                    if (g.EnPartida) autoActivo = false;
+                    else if (autoFin < 0 && g.M.B(0x407139) == 2) autoFin = sf + 120; // margen breve tras entrar en partida
+                    if (autoFin >= 0 && sf >= autoFin) autoActivo = false;
+                }
+                net.EnviarLocal(fis);
+                if (!net.Consumir(out var comb))
+                {
+                    netEsperando = true;
+                    return arranqueNegro; // sin avance de simulacion (stall)
+                }
+                netEsperando = false;
+                Game.Puertos = comb;
+            }
+            else
+            {
+                netEsperando = false;
+                Game.Puertos = fis;
+            }
+            if (f8) g.M.B(0x408091, 1);
+            bool ng = PasoSim();
+            if (netCreditosInf == 255) { g.M.W(0x400222, 9); g.M.W(0x400220, 9); }
+            return ng;
+        }
+        var op = new Opciones { EnPartida = () => g.EnPartida, NetSesionActiva = () => netSesionActiva };   // Menu de Opciones (Opciones.cs), ver Menu() mas abajo
+        void Presentar(bool negro, bool menu, bool pausaHost)
         {
             for (int i = 0; i < px.Length; i++) { uint c = negro ? 0 : v.Pantalla[i]; px[i] = new Color((byte)(c >> 16), (byte)(c >> 8), (byte)c, (byte)255); }
             Raylib.UpdateTexture(tex, px);
@@ -155,7 +251,37 @@ public static class Ventana
                 int tam = Math.Max(10, sh / 24), margen = Math.Max(1, 8 * sh / 480);
                 Raylib.DrawText(fpsMostrado.ToString(), margen, margen, tam, new Color((byte)255, (byte)255, (byte)0, (byte)204));
             }
-            if (menu) op.Dibujar(destino, g.M);                 // menu (fuente de la ROM) a resolucion de pantalla, sobre el area del juego (no toca v.Pantalla ni la RAM)
+            bool caidoNet = net != null && netSesionActiva && (net.Sit == Netplay.Estado.Desconectado || net.Sit == Netplay.Estado.Error);
+            if (net != null)
+            {
+                if (caidoNet)
+                {
+                    op.DibujarPanel(destino, g.M, "DISCONNECTED", new[] { "RETRY", "CANCEL" }, netDescSel, "L/R CHOOSE  ENTER SELECT");
+                }
+                else
+                {
+                    // estado de netplay: solo mostrar avisos (conectando/esperando peer), no en juego normal
+                    if (netEsperando || net.Sit != Netplay.Estado.Sincronizado)
+                    {
+                        string st = net.Mensaje;
+                        if (st.Length > 0)
+                        {
+                            int fs = Math.Max(10, (int)(destino.Height / 24));
+                            int tx = (int)destino.X + 6, ty = (int)(destino.Y + destino.Height - fs - 6);
+                            Raylib.DrawText(st, tx + 1, ty + 1, fs, Color.Black);
+                            Raylib.DrawText(st, tx, ty, fs, Color.Yellow);
+                        }
+                    }
+                }
+            }
+            if (pausaHost)
+            {
+                string quien = net != null && net.Papel == Netplay.Rol.Host ? "PAUSED BY GUEST" : "PAUSED BY HOST";
+                string espera = net != null && net.Papel == Netplay.Rol.Host ? "WAITING FOR GUEST..." : "WAITING FOR HOST...";
+                op.DibujarPanel(destino, g.M, quien, Array.Empty<string>(), 0, espera);
+            }
+            else if (menu) op.Dibujar(destino, g.M);                 // menu (fuente de la ROM) a resolucion de pantalla, sobre el area del juego (no toca v.Pantalla ni la RAM)
+            else if (!caidoNet && netSesionActiva && g.NetCreandoPartida) op.DibujarPanel(destino, g.M, "CREATING MATCH", Array.Empty<string>(), 0, "");
             Raylib.EndDrawing();
         }
         // WIDESCREEN: nivel en pantalla = partida (B(0x407139) = 2, no demo) y capa 0 con el fondo de la ronda (0xDA94/0xDB00; cualquier otro
@@ -208,6 +334,18 @@ public static class Ventana
         // Menu de Opciones (Opciones.cs): TAB lo abre / cierra en CUALQUIER pantalla; abierto = juego congelado (sin pasadas, sin entradas, sin escribir RAM),
         // se sigue dibujando el ultimo cuadro (v.Dibujar lee la RAM) con el menu encima.
         // Devuelve true mientras esta abierto. Al cerrarse aplica lo que se pueda en caliente (el resto: "RESTART TO APPLY" en el menu).
+        void ReiniciarOffline()
+        {
+            net?.Dispose(); net = null;
+            autoActivo = false; netSesionActiva = false; netCreditosInf = 0; netDescSel = 0; netEsperando = false;
+            g.NetAutoHistoria = false; g.NetSesionEnCurso = false; g.NetAutoSecuencia = false; g.NetCreandoPartida = false; g.NivelInicial = 0;
+            var c = Configuracion.Leer();
+            g.VidasAlEntrar = c.LivesAtStart; g.ModoSuper = c.SuperMode; g.ModoOriginal = c.OriginalMode; g.ModoPowerUp = c.PowerUpMode;
+            g.ClassicMusic = c.ClassicMusic; g.PlayerReady = c.PlayerReady;
+            g.Reset();
+            ReiniciarAudio();
+            arranqueNegro = !g.MostrarWaitAMoment;
+        }
         bool Menu()
         {
             if (op.Abierto)
@@ -216,10 +354,22 @@ public static class Ventana
                 if (!op.Abierto)
                 {
                     AplicarOpciones();
-                    if (op.TomarPedidoFin()) g.TerminarPartida();   // END GAME (YES): fin de partida por el camino normal (Game.TerminarPartida)
+                    if (op.TomarPedidoFin()) g.TerminarPartida();
+                    var ped = op.TomarPedidoNetInicio();
+                    if (ped != null) IniciarNetSesion(ped);
+                    if (op.TomarPedidoDesconexionNet())
+                    {
+                        net?.NotificarDesconexion();
+                        ReiniciarOffline();
+                    }
+                    if (net != null && netSesionActiva) net.EnviarPausa(false);
                 }
             }
-            else if (Raylib.IsKeyPressed(KeyboardKey.Tab)) op.Abrir();
+            else if (Raylib.IsKeyPressed(KeyboardKey.Tab))
+            {
+                op.Abrir();
+                if (net != null && netSesionActiva) net.EnviarPausa(true);
+            }
             return op.Abierto;
         }
         void AplicarOpciones()
@@ -227,6 +377,7 @@ public static class Ventana
             var c = op.Cfg;
             if (audio != null) { audio.VolumenEfectos = c.SoundVolume; audio.VolumenMusica = c.MusicVolume; }
             g.VidasAlEntrar = c.LivesAtStart; g.ModoSuper = c.SuperMode; g.ModoOriginal = c.OriginalMode; g.ModoPowerUp = c.PowerUpMode;
+            g.ClassicMusic = c.ClassicMusic;
             g.PlayerReady = c.PlayerReady;
             fondoNegro = c.BlackBackground;
             v.SinCapaCero = fondoNegro ? () => g.CapaCeroEsFondoDeRonda : null;
@@ -239,14 +390,48 @@ public static class Ventana
         if (fps <= 60)
         {
             // Fps = 60: el camino de siempre (una pasada de logica y un dibujo por vuelta, plazo acumulado con Audio.Ajuste)
-            for (int n = 0; !Raylib.WindowShouldClose() && !op.SalirPorReinicio && (frames == 0 || n < frames); n++)
+            for (int n = 0; !Raylib.WindowShouldClose() && !op.SalirPorReinicio && (frames == 0 || n < frames); )
             {
                 Contar();
                 bool menu = Menu();
-                bool negro = !menu && Pasada(MonedaPulsada(), Raylib.IsKeyPressed(KeyboardKey.F8));
+                bool pausaHost = net != null && netSesionActiva && net.PausadoPorPeer;
+                bool negro = arranqueNegro;
+                bool corrio = false;
+                if (net != null && netSesionActiva && net.Sit == Netplay.Estado.Bye)
+                {
+                    ReiniciarOffline();
+                }
+                else if (net != null && netSesionActiva && (net.Sit == Netplay.Estado.Desconectado || net.Sit == Netplay.Estado.Error))
+                {
+                    netEsperando = true;
+                    if (Raylib.IsKeyPressed(KeyboardKey.Up) || Raylib.IsKeyPressedRepeat(KeyboardKey.Up) || Raylib.IsKeyPressed(KeyboardKey.Down) || Raylib.IsKeyPressedRepeat(KeyboardKey.Down) ||
+                        Raylib.IsKeyPressed(KeyboardKey.Left) || Raylib.IsKeyPressedRepeat(KeyboardKey.Left) || Raylib.IsKeyPressed(KeyboardKey.Right) || Raylib.IsKeyPressedRepeat(KeyboardKey.Right))
+                        netDescSel = 1 - netDescSel;
+                    if (Raylib.IsKeyPressed(KeyboardKey.Enter) || Raylib.IsKeyPressed(KeyboardKey.KpEnter) || Raylib.IsKeyPressed(KeyboardKey.Space))
+                    {
+                        if (netDescSel == 0) { ReiniciarOffline(); op.AbrirNetPlay(); }
+                        else { ReiniciarOffline(); }
+                    }
+                }
+                else if (!menu && !pausaHost)
+                {
+                    if (net != null && net.Sit != Netplay.Estado.Sincronizado)
+                    {
+                        // aun conectando/sincronizando: muestrear y enviar para avanzar el handshake, sin simular
+                        byte[] fis0 = autoActivo ? AutoInput(net.Frame) : LeerPuertos(MonedaPulsada());
+                        net.EnviarLocal(fis0);
+                        netEsperando = true;
+                    }
+                    else
+                    {
+                        negro = Pasada(MonedaPulsada(), Raylib.IsKeyPressed(KeyboardKey.F8));
+                        corrio = !netEsperando;
+                    }
+                }
                 v.Dibujar();
                 g.PintarLeyendasListo(v.Pantalla);            // PlayerReady=T: "Player N Ready!" (solo seleccion de modo / pre-nivel 1)
-                Presentar(negro, menu);
+                Presentar(negro, menu, pausaHost);
+                if (corrio) n++;
                 plazo += 1.0 / 60 + (audio?.Ajuste ?? 0);
                 double ahora = Raylib.GetTime();
                 if (plazo > ahora) Raylib.WaitTime(plazo - ahora);
@@ -265,24 +450,53 @@ public static class Ventana
             while (!Raylib.WindowShouldClose() && !op.SalirPorReinicio && (frames == 0 || n < frames))
             {
                 bool menu = Menu();
-                if (menu) { retMoneda = retF8 = false; hayAnt = false; plazo = Raylib.GetTime(); }   // menu abierto: nada llega al juego, sin atraso que recuperar
+                bool pausaHost = net != null && netSesionActiva && net.PausadoPorPeer;
+                if (menu || pausaHost) { retMoneda = retF8 = false; hayAnt = false; plazo = Raylib.GetTime(); }   // menu/pausa: nada llega al juego, sin atraso que recuperar
                 else { retMoneda |= MonedaPulsada(); retF8 |= Raylib.IsKeyPressed(KeyboardKey.F8); }
                 double ahora = Raylib.GetTime();
                 if (ahora - plazo > 0.1) plazo = ahora;      // atraso grande (ventana movida, pausa): no se corre para alcanzarlo
-                for (int corridas = 0; !menu && ahora >= plazo && corridas < 4 && (frames == 0 || n < frames); corridas++, n++)
+                if (net != null && netSesionActiva && net.Sit == Netplay.Estado.Bye)
                 {
+                    ReiniciarOffline();
+                    retMoneda = retF8 = false; hayAnt = false; plazo = Raylib.GetTime();
+                }
+                else if (net != null && netSesionActiva && (net.Sit == Netplay.Estado.Desconectado || net.Sit == Netplay.Estado.Error))
+                {
+                    netEsperando = true;
+                    if (Raylib.IsKeyPressed(KeyboardKey.Up) || Raylib.IsKeyPressedRepeat(KeyboardKey.Up) || Raylib.IsKeyPressed(KeyboardKey.Down) || Raylib.IsKeyPressedRepeat(KeyboardKey.Down) ||
+                        Raylib.IsKeyPressed(KeyboardKey.Left) || Raylib.IsKeyPressedRepeat(KeyboardKey.Left) || Raylib.IsKeyPressed(KeyboardKey.Right) || Raylib.IsKeyPressedRepeat(KeyboardKey.Right))
+                        netDescSel = 1 - netDescSel;
+                    if (Raylib.IsKeyPressed(KeyboardKey.Enter) || Raylib.IsKeyPressed(KeyboardKey.KpEnter) || Raylib.IsKeyPressed(KeyboardKey.Space))
+                    {
+                        if (netDescSel == 0) { ReiniciarOffline(); op.AbrirNetPlay(); }
+                        else { ReiniciarOffline(); }
+                    }
+                    retMoneda = retF8 = false; hayAnt = false; plazo = Raylib.GetTime();
+                }
+                else
+                for (int corridas = 0; !menu && !pausaHost && ahora >= plazo && corridas < 4 && (frames == 0 || n < frames); corridas++, n++)
+                {
+                    if (net != null && netSesionActiva && net.Sit == Netplay.Estado.Bye) { ReiniciarOffline(); break; }
+                    if (net != null && netSesionActiva && (net.Sit == Netplay.Estado.Desconectado || net.Sit == Netplay.Estado.Error)) break;
+                    if (net != null && net.Sit != Netplay.Estado.Sincronizado)
+                    {
+                        byte[] fis0 = autoActivo ? AutoInput(net.Frame) : LeerPuertos(retMoneda);
+                        net.EnviarLocal(fis0); netEsperando = true;
+                        retMoneda = retF8 = false; pasoLogica = 1.0 / 60; plazo += pasoLogica; continue;
+                    }
                     v.Capturar(ant); hayAnt = true;
                     negro = Pasada(retMoneda, retF8);
                     retMoneda = retF8 = false;
+                    if (netEsperando) { pasoLogica = 1.0 / 60; plazo += pasoLogica; break; }
                     pasoLogica = 1.0 / 60 + (audio?.Ajuste ?? 0);
                     plazo += pasoLogica;
                 }
                 // la ultima pasada corresponde al instante plazo - pasoLogica; a = 1 cuando llega el plazo de la siguiente
                 float a = (float)Math.Clamp(1 - (plazo - ahora) / pasoLogica, 0, 1);
                 Contar();
-                if (menu) v.Dibujar(); else v.Dibujar(a, hayAnt ? ant : null);
+                if (menu || pausaHost) v.Dibujar(); else v.Dibujar(a, hayAnt ? ant : null);
                 g.PintarLeyendasListo(v.Pantalla);            // PlayerReady=T: "Player N Ready!" (solo seleccion de modo / pre-nivel 1)
-                Presentar(negro && !menu, menu);
+                Presentar(negro && !menu && !pausaHost, menu, pausaHost);
                 tDibujo += pasoDibujo;
                 ahora = Raylib.GetTime();
                 if (tDibujo > ahora) Raylib.WaitTime(tDibujo - ahora);
@@ -292,6 +506,7 @@ public static class Ventana
         Opciones.Liberar();
         Raylib.UnloadTexture(tex);
         if (anchoMarco > 0) { Raylib.UnloadTexture(texIzq); Raylib.UnloadTexture(texDer); }
+        net?.Dispose();
         audio?.Dispose();
         Raylib.CloseWindow();
         Game.Puertos = null;

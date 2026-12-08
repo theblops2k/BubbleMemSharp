@@ -6,7 +6,7 @@
     <AssemblyName>BubbleMemories.Port</AssemblyName>
     <!-- Icono del ejecutable (Icono\dragon.ico). Condicional: mientras no exista, compila sin icono. -->
     <ApplicationIcon Condition="Exists('Icono\dragon.ico')">Icono\dragon.ico</ApplicationIcon>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>BubbleMemories.Port</RootNamespace>
@@ -28,10 +28,24 @@
     <None Include="..\Original\nvram\bubblem\eeprom" Link="Roms\eeprom" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\Original\nvram\bubblem\eeprom')" />
   </ItemGroup>
 
+  <!-- Icono de la ventana (modo ventana): se copia junto al ejecutable. -->
+  <ItemGroup>
+    <None Include="Icono\dragon.png" Link="Icono\dragon.png" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Icono\dragon.png')" />
+    <None Include="Icono\dragon.ico" Link="Icono\dragon.ico" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Icono\dragon.ico')" />
+  </ItemGroup>
+
   <!-- Audio (solo -ventana, Audio.cs): nucleo del 68000 de sonido, ES5505, ES5510 (host), DUART y MB87078 en Port/Sonido/Nucleo (se compila por el glob por defecto). -->
 
   <ItemGroup>
     <PackageReference Include="Raylib-cs" Version="8.1.0" />
+  </ItemGroup>
+
+  <!-- Audio nativo (00127): driver de sonido traducido a C# (port/sound-native/SoundNative, net10.0). Datos desde Files\ (sin WAV/FLAC). -->
+  <PropertyGroup>
+    <SoundNativeProj Condition="'$(SoundNativeProj)' == ''">$(MSBuildThisFileDirectory)..\..\..\port\sound-native\SoundNative\SoundNative.csproj</SoundNativeProj>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(SoundNativeProj)" />
   </ItemGroup>
 
 </Project>
