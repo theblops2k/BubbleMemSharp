@@ -131,8 +131,8 @@ Si el juego se cierra por un error, se escribe `log_error.cfg` junto al ejecutab
 
 ### Sonido y datos
 
-- **Música y efectos**: salen de archivos de audio generados desde la emulación de la placa de sonido (CPU 68000, ES5505 y el resto del hardware de sonido); el volumen de música y efectos se controla por separado.
-- **Datos**: los `.bin` se extraen una vez a `Files\` y luego se leen solo de esa carpeta.
+- **Música y efectos**: los genera en vivo el driver de sonido nativo del port, sin archivos de audio pregenerados. El código del driver de sonido está traducido a C# y corre sin emular el procesador 68000; los chips de sonido ES5505 y ES5510 están implementados en C#. El volumen de música y efectos se controla por separado desde el menú de opciones (TAB).
+- **Datos**: los `.bin` se extraen una vez a `Files\` y luego se leen solo de esa carpeta. El audio también se lee de ahí.
 
 ### Errores
 
