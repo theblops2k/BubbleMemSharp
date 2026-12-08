@@ -20,7 +20,6 @@ Si te gustan los juegos de TAITO, conseguilos en:
 1. Ejecutá el port. Si ya existe la carpeta `Files\` junto al ejecutable, se usa y no busca la ROM.
 2. Si no, busca `Roms\bubblem.zip` . Si no lo encuentra, muestra la pantalla "ROM no encontrada" con "Elegir archivo" para buscar tu copia.
 3. Con la ROM, el programa extrae los datos necesarios a la carpeta `Files\` junto al ejecutable. Los archivos de audio se generan al iniciar la primera vez.
-4. Bug conocido: demora de 1 minuto en el primer inicio para la gestión del audio
 
 ## Juego en red (Net play)
 
