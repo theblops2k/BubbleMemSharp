@@ -42,7 +42,7 @@
   <!-- Audio nativo (00128): copia autonoma de SoundNative en Audio\Nativo (namespace SoundNative, glob por defecto).
        rutinas.tsv (solo estadistica de CpuCiclos) va junto al exe en data\ciclos68k: se halla sin salir de la carpeta. -->
   <ItemGroup>
-    <None Include="Audio\Nativo\data\ciclos68k\rutinas.tsv" Link="data\ciclos68k\rutinas.tsv" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Audio\Nativo\data\ciclos68k\rutinas.tsv" Link="data\ciclos68k\rutinas.tsv" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Audio\Nativo\data\ciclos68k\rutinas.tsv')" />
   </ItemGroup>
 
 </Project>
