@@ -22,6 +22,27 @@ Si te gustan los juegos de TAITO, conseguilos en:
 3. Con la ROM, el programa extrae los datos necesarios a la carpeta `Files\` junto al ejecutable. Los archivos de audio se generan al iniciar la primera vez.
 4. Bug conocido: demora de 1 minuto en el primer inicio para la gestión del audio
 
+## Juego en red (Net play)
+
+Juego en red en LAN por UDP, con sincronización lockstep: cada jugador envía sus controles y el juego avanza cuando llegan los de todos. El retardo de entrada se configura de 0 a 4 cuadros.
+
+**Desde el menú** (TAB, en cualquier pantalla, opción NET PLAY):
+
+- CREATE ROOM: crea una sala y espera al otro jugador.
+- JOIN ROOM: busca salas en la red local y te une a una.
+- SETTINGS: PORT e INPUT DELAY.
+- DISCONNECT, YOUR IP y STATUS: desconectar, ver tu IP y el estado de la conexión.
+
+Las salas se anuncian por broadcast UDP (puerto de descubrimiento 7130). El puerto de juego es el de `NetPort` (por defecto 7000).
+
+**Configuración** (`Bubblememories.cfg` y `Netplay.cfg`):
+
+| Clave | Valores | Descripción |
+|---|---|---|
+| NetMode | OFF / HOST / JOIN | Modo de red |
+| NetIP | IP | Dirección del anfitrión al unirse |
+| NetPort | puerto | Puerto de juego (7000 por defecto) |
+| NetDelay | 0 a 4 | Retardo de entrada |
 ## Controles
 
 | Acción | Jugador 1 | Jugador 2 | Jugador 3 | Jugador 4 (numpad) |
